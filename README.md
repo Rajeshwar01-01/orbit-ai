@@ -6,11 +6,19 @@ A complete React + TypeScript + Tailwind CSS assistant workspace. All source fil
 
 Open [Orbit on GitHub Pages](https://rajeshwar01-01.github.io/orbit-ai/). Everyone can use demo chat, Wikipedia lookup, voice, projects, and all themes without an Orbit message allowance. Pages keeps your workspace and saved files in this browser. Connect Gemini to use a live AI model, analyze files, or generate images and documents.
 
+Open the website in Chrome and use its install option to launch Orbit in a standalone window.
+
 1. Click **Daily summary**. Orbit streams a sample planning template.
 2. Ask **What is quantum computing?**. With Wikipedia grounding on, Orbit fetches the live article summary and displays the **Wikipedia Source** link below its reply.
 3. Open **Theme studio** and select **Clean Light**. Reload to see that the theme and conversation persist in this browser.
 4. Open **Developer options** to inspect model controls and grounding. Close the drawer and select **Inspect** under a reply to see latency, model, and tool activity.
 5. Select the folder icon next to the chat title to move a conversation into a project. Use the sidebar to filter chats by project.
+
+## Find or report an issue
+
+Use **GitHub issues** in the Orbit sidebar or browse [open issues](https://github.com/Rajeshwar01-01/orbit-ai/issues?q=is%3Aissue+is%3Aopen), [bugs](https://github.com/Rajeshwar01-01/orbit-ai/issues?q=is%3Aissue+is%3Aopen+label%3Abug), and [feature requests](https://github.com/Rajeshwar01-01/orbit-ai/issues?q=is%3Aissue+is%3Aopen+label%3Aenhancement). [Report a bug or request a feature](https://github.com/Rajeshwar01-01/orbit-ai/issues/new/choose) using the form for your report.
+
+See [open public issues across Rajeshwar01-01’s repositories](https://github.com/search?q=is%3Aissue+is%3Aopen+is%3Apublic+user%3ARajeshwar01-01&type=issues).
 
 ## Run in VS Code
 

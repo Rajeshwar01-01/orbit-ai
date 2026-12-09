@@ -1,0 +1,25 @@
+name: Report a bug
+description: Report a problem with Orbit AI
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Search the open issues for the same problem before submitting. Leave out API keys and private chat content.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include what you expected and any error message you can share.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser and operating system
+      placeholder: Chrome on Windows

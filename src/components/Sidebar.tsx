@@ -16,6 +16,7 @@ import {
   Cloud,
   FolderOpen,
   Languages,
+  CircleHelp,
 } from "lucide-react";
 import type { Conversation, Panel } from "../types";
 import { OrbitMark } from "./Brand";
@@ -222,6 +223,9 @@ export function Sidebar(p: Props) {
           </button>
           <button className="nav-item" onClick={() => { p.onPanel("translator"); p.onClose(); }}><Languages size={18} /> Translator</button>
           <button className="nav-item" onClick={() => { p.onPanel("files"); p.onClose(); }}><Cloud size={18} /> {p.accountEmail ? "Cloud files" : "Saved files"}</button>
+          <a className="nav-item" href="https://github.com/Rajeshwar01-01/orbit-ai/issues?q=is%3Aissue+is%3Aopen" target="_blank" rel="noopener noreferrer">
+            <CircleHelp size={18} /> GitHub issues
+          </a>
         </div>
         {!p.browserOnly && <button className="profile profile-button" onClick={() => { p.onPanel("account"); p.onClose(); }}>
           <div className="avatar">{p.accountEmail?.[0].toUpperCase() ?? <UserRound size={15} />}</div>
