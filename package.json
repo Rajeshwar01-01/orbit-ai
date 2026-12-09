@@ -7,6 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
     "build:pages": "tsc -b && vite build --mode pages",
+    "android:sync": "npm run build:pages && cap sync android",
     "build:sites": "node scripts/build-sites.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run",
@@ -15,13 +16,21 @@
     "serve": "node --env-file-if-exists=.env .orbit-data/server.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1"
   },
+  "overrides": {
+    "@capacitor/cli": {
+      "tar": "8.1.6"
+    }
+  },
   "devDependencies": {
+    "@capacitor/cli": "8.6.3",
     "@tailwindcss/vite": "^4.1.0",
     "@types/node": "^24.19.4",
     "@types/react": "^19.2.0",

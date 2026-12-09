@@ -1,0 +1,8 @@
+{
+  "appId": "com.rajeshwar.orbitai",
+  "appName": "Orbit AI",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

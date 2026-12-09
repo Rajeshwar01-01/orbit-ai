@@ -31,6 +31,12 @@ npm run preview
 
 Use `npm run build:pages` for GitHub Pages. The repository's `source` branch stores the application source and `main` serves the built files. The Pages build runs in a browser without account or API routes.
 
+## Android
+
+The Android app packages the same browser workspace with Capacitor. Its application ID is `com.rajeshwar.orbitai` and it targets Android API 36. The app requests microphone access when someone starts recording or dictation.
+
+Install Android SDK Platform 36 and a JDK 21 build environment. Run `npm ci` and `npm run android:sync` from the project folder. Open `android/` in Android Studio or use `./gradlew :app:assembleDebug :app:bundleRelease` from that folder. The GitHub Android workflow builds a debug APK for device testing and an unsigned AAB. A Google Play upload uses a release bundle signed with the registered upload key.
+
 No `.env` file is required for Demo mode. To serve the full-stack build locally, run `npm run build` and `npm start`, or run the **Orbit: Start full-stack preview** task. Open [the local preview](http://127.0.0.1:8787/).
 
 ## Cloud hosting and accounts
