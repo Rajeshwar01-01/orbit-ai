@@ -2,7 +2,8 @@ import type { Workspace } from "../src/types";
 import { defaultState } from "../src/lib/storage";
 import { validateTheme } from "../src/lib/themes";
 import { normalizeModel, normalizeThinking } from "../src/lib/models";
-import { RequestError } from "./store";
+import { RequestError } from "./errors";
+import { normalizeAssets } from "../src/lib/files";
 
 export function cleanWorkspace(input: Workspace): Workspace {
   if (!input || !Array.isArray(input.conversations) || !Array.isArray(input.customThemes)) throw new RequestError(400, "The workspace data is invalid.");
@@ -14,7 +15,7 @@ export function cleanWorkspace(input: Workspace): Workspace {
   const display = (value: unknown, max: number) => typeof value === "string" ? value.slice(0, max) : "";
   const conversations: Workspace["conversations"] = input.conversations.map(chat => {
     if (!chat?.id || !Array.isArray(chat.messages)) throw new RequestError(400, "A conversation is invalid.");
-    return { id: display(chat.id, 80), title: display(chat.title, 80) || "Conversation", updatedAt: timestamp(chat.updatedAt),
+    return { id: display(chat.id, 80), title: display(chat.title, 80) || "Conversation", project: display(chat.project, 60).trim() || undefined, updatedAt: timestamp(chat.updatedAt),
       messages: chat.messages.map(message => {
         if (!message?.id || !["user", "assistant"].includes(message.role) || typeof message.content !== "string") throw new RequestError(400, "A conversation message is invalid.");
         return { id: display(message.id, 80), role: message.role, content: display(message.content, 60000), timestamp: timestamp(message.timestamp),
@@ -24,6 +25,8 @@ export function cleanWorkspace(input: Workspace): Workspace {
             tools: Number(message.debug.tools) || 0, provider: message.debug.provider === "openai" ? "openai" : message.debug.provider === "gemini" ? "gemini" : undefined,
           } : undefined,
           note: display(message.note, 300) || undefined, error: message.error === true,
+          assets: normalizeAssets(message.assets)?.filter(file => file.location === "cloud"),
+          mode: message.mode === "image" || message.mode === "document" ? message.mode : undefined,
         };
       }),
     };

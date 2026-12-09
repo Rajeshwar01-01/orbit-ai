@@ -17,7 +17,7 @@ const admin = "admin@example.com";
 const alice = "alice@example.com";
 const bob = "bob@example.com";
 
-async function fixture() {
+async function fixture(hostedGemini?: { key: string }) {
   const store = openStore(":memory:", "test-secret-for-email-code-hash");
   const mail = new Map<string, string>();
   const check = vi.fn(async () => {});
@@ -26,9 +26,10 @@ async function fixture() {
     request.onStatus("Generating reply");
     request.onText("Orbit");
     request.onText("Orbit says hi.");
-    return { text: "Orbit says hi.", sources: [], debug: { model: provider ?? request.settings.model, mode: provider ? "live" : "demo", provider: provider ?? undefined, latency: 16, wikipedia: false, tools: 0 } };
+    const generated = request.mode === "document" ? { name: "orbit-document.md", mime: "text/markdown", data: btoa("# Example report\n") } : undefined;
+    return { text: "Orbit says hi.", generated, sources: [], debug: { model: provider ?? request.settings.model, mode: provider ? "live" : "demo", provider: provider ?? undefined, latency: 16, wikipedia: false, tools: 0 } };
   });
-  const server = createOrbitServer({ store, origin, adminEmails: [admin], check, respond, sendCode: async (email, code) => { mail.set(email, code); } });
+  const server = createOrbitServer({ store, origin, adminEmails: [admin], check, respond, hostedGemini, sendCode: async (email, code) => { mail.set(email, code); } });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   cleanup.push(async () => {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -87,7 +88,7 @@ describe("Orbit account server", () => {
     expect((await (await request("/account", "GET", undefined, second.cookie)).json()).account.workspace).toBeNull();
   });
 
-  it("charges successful demo replies, bypasses credits for verified provider keys, and leaves failed replies uncharged", async () => {
+  it("keeps demo and personal-provider replies free, including the advanced model", async () => {
     const { request, signIn, check, respond } = await fixture();
     const { cookie } = await signIn(alice);
     const data = (provider: string, content: string, model = "gemini-3.5-flash-lite") => ({ provider, messages: [{ role: "user", content }], settings: { model } });
@@ -96,8 +97,8 @@ describe("Orbit account server", () => {
       expect(response.status).toBe(200);
       return (await response.text()).trim().split("\n").map(line => JSON.parse(line));
     }
-    expect(await chat("demo")).toMatchObject([{ type: "status" }, { type: "text", value: "Orbit" }, { type: "text", value: " says hi." }, { type: "done", credits: { daily: 9 } }]);
-    expect((await chat("demo", "hi", "gemini-3.8-flash")).at(-1)).toMatchObject({ type: "done", credits: { daily: 6 } });
+    expect(await chat("demo")).toMatchObject([{ type: "status" }, { type: "text", value: "Orbit" }, { type: "text", value: " says hi." }, { type: "done", credits: { daily: 10 } }]);
+    expect((await chat("demo", "hi", "gemini-3.8-flash")).at(-1)).toMatchObject({ type: "done", credits: { daily: 10 } });
     expect((await chat("demo", "fail")).at(-1)).toMatchObject({ type: "error" });
     expect((await request("/respond", "POST", data("openai", "hi"), cookie)).status).toBe(409);
     for (const provider of ["openai", "gemini"]) {
@@ -106,7 +107,7 @@ describe("Orbit account server", () => {
       expect(connection.status).toBe(200);
       expect(await connection.text()).not.toContain(key);
       expect(check).toHaveBeenLastCalledWith(provider, key);
-      expect((await chat(provider)).at(-1)).toMatchObject({ type: "done", result: { debug: { provider } }, credits: { daily: 6 } });
+      expect((await chat(provider)).at(-1)).toMatchObject({ type: "done", result: { debug: { provider } }, credits: { daily: 10 } });
       expect(respond).toHaveBeenLastCalledWith(expect.anything(), provider, key);
     }
     expect((await request("/provider", "DELETE", { provider: "openai" }, cookie)).status).toBe(200);
@@ -125,6 +126,54 @@ describe("Orbit account server", () => {
     expect(await (await request("/plan", "POST", { action: "topup" }, user.cookie)).json()).toMatchObject({ credits: { extra: 170 }, ledger: [{ amount: 100 }, { amount: 70 }, { amount: 0 }] });
     expect(await (await request("/plan", "POST", { action: "pro" }, user.cookie)).json()).toMatchObject({ credits: { pro: true, extra: 170 } });
     expect(await (await request("/plan", "POST", { action: "free" }, user.cookie)).json()).toMatchObject({ credits: { pro: false, extra: 170 } });
+  });
+
+  it("keeps cloud files private, forwards selected files, and serves generated files through explicit share links", async () => {
+    const { request, signIn, respond } = await fixture();
+    const owner = await signIn(alice), other = await signIn(bob);
+    const file = { name: "notes.txt", mime: "text/plain", data: btoa("Class notes") };
+    expect((await request("/assets", "POST", file)).status).toBe(401);
+    expect((await request("/assets", "POST", { ...file, name: "image.png", mime: "image/png" }, owner.cookie)).status).toBe(400);
+    const uploaded = await request("/assets", "POST", file, owner.cookie);
+    expect(uploaded.status).toBe(201);
+    const source = await uploaded.json();
+    const sourcePath = `/assets/${source.id}`;
+    expect(await (await request(sourcePath, "GET", undefined, owner.cookie)).text()).toBe("Class notes");
+    expect((await request(sourcePath, "GET", undefined, other.cookie)).status).toBe(404);
+    expect((await request(`${sourcePath}/share`, "POST", undefined, other.cookie)).status).toBe(404);
+    const chat = { provider: "gemini", mode: "document", assetIds: [source.id], messages: [{ role: "user", content: "Make a report from my notes" }] };
+    const connection = { provider: "gemini", key: "fake-private-test-key" };
+    expect((await request("/provider", "POST", connection, owner.cookie)).status).toBe(200);
+    expect((await request("/provider", "POST", connection, other.cookie)).status).toBe(200);
+    expect((await request("/respond", "POST", chat, other.cookie)).status).toBe(404);
+    const response = await request("/respond", "POST", chat, owner.cookie);
+    const events = (await response.text()).trim().split("\n").map(line => JSON.parse(line));
+    const result = events.at(-1).result;
+    expect(respond).toHaveBeenLastCalledWith(expect.objectContaining({ files: [file], mode: "document" }), "gemini", connection.key);
+    expect(result.generated).toBeUndefined();
+    expect(result.assets[0]).toMatchObject({ name: "orbit-document.md", location: "cloud" });
+    const generatedPath = `/assets/${result.assets[0].id}`;
+    const { url } = await (await request(`${generatedPath}/share`, "POST", undefined, owner.cookie)).json();
+    const sharedPath = new URL(url).pathname.slice(4);
+    const shared = await request(sharedPath);
+    expect(shared.headers.get("Content-Disposition")).toContain("attachment");
+    expect(await shared.text()).toBe("# Example report\n");
+    expect((await request(generatedPath, "DELETE", undefined, owner.cookie)).status).toBe(200);
+    expect((await request(sharedPath)).status).toBe(404);
+  });
+
+  it("uses hosted Gemini past the former daily allowance without exposing its key", async () => {
+    const hostedGemini = { key: "fake-hosted-key-never-returned" };
+    const { request, signIn, respond } = await fixture(hostedGemini);
+    const { cookie, account } = await signIn(alice);
+    expect(account).toMatchObject({ hostedGemini: true, providers: [] });
+    expect(JSON.stringify(account)).not.toContain(hostedGemini.key);
+    const payload = { provider: "gemini", messages: [{ role: "user", content: "How do I take notes?" }] };
+    for (let index = 0; index < 15; index++) {
+      const response = await request("/respond", "POST", payload, cookie);
+      expect((await response.text()).trim().split("\n").map(line => JSON.parse(line)).at(-1)).toMatchObject({ type: "done", credits: { daily: 10 } });
+    }
+    expect(respond).toHaveBeenLastCalledWith(expect.anything(), "gemini", hostedGemini.key);
   });
 });
 
@@ -146,4 +195,22 @@ it("verifies OpenAI model access and assembles a Responses API stream", async ()
   expect(payload).not.toHaveProperty("temperature");
   expect(onText.mock.calls).toEqual([["Hello "], ["Hello Orbit"]]);
   expect(result).toMatchObject({ text: "Hello Orbit", debug: { provider: "openai", mode: "live" } });
+});
+
+it("routes OpenAI image requests to generation or editing according to their references", async () => {
+  const image = "iVBORw0KGgo=";
+  const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ data: [{ b64_json: image }] })));
+  vi.stubGlobal("fetch", fetchMock);
+  const request: Parameters<typeof respondWithProvider>[0] = {
+    mode: "image", messages: [{ id: "1", role: "user", content: "Create an image of a river at sunset", timestamp: 0 }], settings: defaultState().settings,
+    signal: new AbortController().signal, onText: vi.fn(), onStatus: vi.fn(),
+  };
+  expect((await respondWithProvider(request, "openai", "fake-key")).generated).toMatchObject({ mime: "image/png", data: image });
+  const [createUrl, create] = fetchMock.mock.calls[0];
+  expect(createUrl).toBe("https://api.openai.com/v1/images/generations");
+  expect(JSON.parse(String(create?.body))).toMatchObject({ prompt: request.messages[0].content, output_format: "png" });
+  await respondWithProvider({ ...request, files: [{ name: "reference.png", mime: "image/png", data: image }] }, "openai", "fake-key");
+  const [editUrl, edit] = fetchMock.mock.calls[1];
+  expect(editUrl).toBe("https://api.openai.com/v1/images/edits");
+  expect((edit?.body as FormData).get("image[]")).toMatchObject({ name: "reference.png", type: "image/png" });
 });

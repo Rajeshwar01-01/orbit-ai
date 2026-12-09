@@ -2,15 +2,15 @@
 
 A complete React + TypeScript + Tailwind CSS assistant workspace. All source files live in this single project folder.
 
-## Try the public demo
+## Use the free workspace
 
-Open the earlier [GitHub Pages demo](https://rajeshwar01-01.github.io/orbit-ai/), [AWS demo](https://main.dwm6a1ic56cez.amplifyapp.com/), or [Sites demo](https://orbit-ai-studio-rajeshwar.poeticscone64.chatgpt.site/). Each static deployment starts without an account or API key and keeps its own browser workspace. The full-stack edition described below runs on the Orbit server.
+Open [Orbit on GitHub Pages](https://rajeshwar01-01.github.io/orbit-ai/). Everyone can use demo chat, Wikipedia lookup, voice, projects, and all themes without an Orbit message allowance. Pages keeps your workspace and saved files in this browser. Connect Gemini to use a live AI model, analyze files, or generate images and documents.
 
-1. Click **Daily summary**. Orbit streams a sample planning template. On a fresh profile, sending it with Gemini 2.5 Flash takes the free balance from **10/10** to **9/10**.
+1. Click **Daily summary**. Orbit streams a sample planning template.
 2. Ask **What is quantum computing?**. With Wikipedia grounding on, Orbit fetches the live article summary and displays the **Wikipedia Source** link below its reply.
-3. Open **Theme studio** and select **Clean Light**. Reload to see that the theme, conversation, and credits persist in this browser.
+3. Open **Theme studio** and select **Clean Light**. Reload to see that the theme and conversation persist in this browser.
 4. Open **Developer options** to inspect model controls and grounding. Close the drawer and select **Inspect** under a reply to see latency, model, and tool activity.
-5. Select **Upgrade** and then **Try Pro instantly** to see unlimited credits and the ad-free layout. It is a simulated upgrade. Use **Pro active → Switch to Free** to return to the free plan.
+5. Select the folder icon next to the chat title to move a conversation into a project. Use the sidebar to filter chats by project.
 
 ## Run in VS Code
 
@@ -29,11 +29,13 @@ npm test
 npm run preview
 ```
 
+Use `npm run build:pages` for GitHub Pages. The repository's `source` branch stores the application source and `main` serves the built files. The Pages build runs in a browser without account or API routes.
+
 No `.env` file is required for Demo mode. To serve the full-stack build locally, run `npm run build` and `npm start`, or run the **Orbit: Start full-stack preview** task. Open [the local preview](http://127.0.0.1:8787/).
 
-## Verified accounts and full-stack hosting
+## Cloud hosting and accounts
 
-Orbit uses a one-time email code and an HTTP-only session cookie. Signed-in conversations, themes, developer settings, and credits live in an account-scoped SQLite database. Guest history stays in the original browser workspace. **Export to Excel** creates a personal `.xlsx` with Summary, Chat History, and the latest 100 Credit Activity entries. The database remains the source for live balances and history.
+For the standalone Node server, Orbit uses a one-time email code and an HTTP-only session cookie. SQLite persists signed-in projects, conversations, preferences, and files. **Export to Excel** includes a summary, chat history, and historical credit activity where present.
 
 Set these server variables in a local `.env` or through your hosting platform.
 
@@ -47,14 +49,26 @@ Set these server variables in a local `.env` or through your hosting platform.
 | `ORBIT_DB_PATH` | SQLite path on a persistent writable volume. Defaults to `.orbit-data/orbit.sqlite`. |
 | `ORBIT_HOST` / `ORBIT_PORT` | Server bind address and port. Defaults to `127.0.0.1` and `8787`. |
 | `ORBIT_OPENAI_MODEL` | Optional model available to the user’s OpenAI API account. Defaults to `gpt-5-mini`. |
+| `ORBIT_OPENAI_IMAGE_MODEL` | Optional OpenAI image model override. Defaults to `gpt-image-2.6-flare`. |
+| `ORBIT_GEMINI_API_KEY` | Optional server-side key that enables Gemini for verified accounts without a personal key. Configure Gemini text and image access on that Google project. |
 
 Deploy `dist` and the server bundle together. Run `npm ci`, `npm run build`, `npm run build:server`, then `npm run serve`. Use one Node instance with durable storage and an HTTPS reverse proxy that passes streamed responses through. Static hosts continue to support the guest demo. A signed-in session keeps a verified provider key in server memory until disconnect, sign-out, expiry, or restart. Keys stay out of account snapshots and Excel files.
+
+## Dictate, attach, create, and share
+
+- **Dictate** puts the browser's speech recognition result into the draft. **Record audio** captures a voice note independently of the browser's dictation service and attaches it as a mono PCM WAV file. Use HTTPS or localhost and allow microphone access. A connected model can answer questions recorded in the voice note after you send it. **Speak response** reads a reply aloud.
+- **Attach files** accepts PDF, PNG, JPG, WebP, TXT, Markdown, CSV, JSON, and WAV. Up to four files and 12 MB fit in a request. Each file can be up to 5 MB, with a 96 KB limit on text files. Orbit passes relevant conversation attachments to the selected AI provider as reference material.
+- **Generate image** uses Gemini 3.1 Flash Image or the configured OpenAI image model. Attach images when you want the model to use reference images. Image-generation requests can also start with a prompt such as “Create an image of a mountain village.” [Google image generation](https://aistudio.google.com/models/nano-banana) · [OpenAI Images API](https://developers.openai.com/api/reference/resources/images)
+- **Create file** produces downloadable Markdown, plain text, or CSV. Name the format in the prompt when relevant. Generated files appear under the response with download and share controls.
+- **Cloud files** lists files saved by a verified account and lets you attach them to new conversations. Files and conversations persist on the configured server volume. The library allows up to 250 files or 100 MB per account. The share control creates a seven-day public download link for a selected file. Creating a new link or deleting the file invalidates the old link.
+
+Guests can attach and generate files with a personal Gemini key. Their files stay in the current browser unless they share or download them. Verified accounts can use personal Gemini or OpenAI keys, or hosted Gemini when the server key is configured. Keep the SQLite file on persistent storage for cross-device access.
 
 ## Implemented modules
 
 | Module                                                                | Main source                         |
 | --------------------------------------------------------------------- | ----------------------------------- |
-| Workspace, conversations, persistence, credit reservation/refunds     | `src/App.tsx`                       |
+| Workspace, projects, conversations, and persistence                  | `src/App.tsx`                       |
 | Chat composer, model picker, quick actions                            | `src/components/Composer.tsx`       |
 | Markdown, timestamps, copying, speech, source badges, debug inspector | `src/components/MessageCard.tsx`    |
 | Gemini SSE streaming and Wikipedia function-call loop                 | `src/lib/assistant.ts`              |
@@ -62,15 +76,15 @@ Deploy `dist` and the server bundle together. Run `npm ci`, `npm run build`, `np
 | Theme presets, color contrast, JSON validation                        | `src/lib/themes.ts`                 |
 | Theme Studio, live preview, saved themes, JSON import/export          | `src/components/ThemeStudio.tsx`    |
 | Model settings, persona, grounding, BYOK                              | `src/components/DeveloperPanel.tsx` |
-| Simulated Pro subscription and credit packs                           | `src/components/Pricing.tsx`        |
+| Cloud file library, downloads, and sharing                            | `src/components/Files.tsx`          |
 | Speech recognition and graceful browser fallback                      | `src/hooks/useVoice.ts`             |
-| Daily credit rollover and resilient storage loading                   | `src/lib/storage.ts`                |
+| Local workspace storage and legacy data migration                     | `src/lib/storage.ts`                |
 | Responsive styles and Tailwind integration                            | `src/styles.css`, `vite.config.ts`  |
 
 ## Connect Gemini or OpenAI
 
 1. Open **Developer options** from the sidebar or enable **Developer mode** in the header.
-2. Sign in to Orbit and verify the code sent to your email. In **AI provider**, choose Gemini or OpenAI and enter a personal API key. Orbit validates access before enabling it. Static demos also retain the original browser-only Gemini connection.
+2. Sign in to Orbit for the cloud workspace. In **AI provider**, choose Gemini or OpenAI and enter a personal API key. Orbit validates access before enabling it. Guests can use a personal Gemini key from Developer options.
 3. Choose `gemini-3.5-flash-lite` (default) or `gemini-3.8-flash` and adjust the thinking level, token limit, and system instructions. Orbit migrates earlier selections to Google’s [recommended replacements for Gemini 2.5](https://aistudio.google.com/docs/deprecations).
 4. Leave knowledge grounding on to let Orbit fetch Wikipedia automatically. Direct factual prompts use a topic detector; Gemini can also call the `search_wikipedia` tool.
 
@@ -82,18 +96,13 @@ When Wikipedia is enabled, questions such as **“What is quantum computing?”*
 
 Demo mode intentionally returns clearly labeled sample answers for writing, coding, planning, and general questions. Factual knowledge questions can still use **live Wikipedia summaries**. Demo responses do not pretend to have access to news, your calendar, or personal data. Gemini settings and the custom persona take effect in live mode.
 
-## Credits and monetization
+## Free workspace and model access
 
-- Free: **10 daily credits**, reset at midnight UTC for accounts and local midnight for guests. Flash-Lite costs 1 credit and 3.8 Flash costs 3 in Demo mode.
-- Credit packs: **100 extra credits for a simulated $2.99**. Purchased test credits survive the daily reset.
-- Pro: **simulated $9.99/month**, unlimited messages, voice, all themes, and no sponsor placeholder.
-- BYOK bypasses Orbit credits. The connected provider applies its own usage limits and billing.
-- For accounts the server charges a successful reply and records the change in the credit ledger. In the guest demo, Orbit reserves browser credits and refunds failed or stopped requests.
-- Upgrade and top-up buttons apply immediately in test mode. Verified administrators can grant credits by email in **Plans and credits**. All plan and pack prices are simulated.
+Orbit has no subscriptions, upgrades, ads, or daily chat or search allowances. Voice, themes, projects, and file tools are free. Live AI usage is subject to the provider’s limits and billing, which can vary by model.
 
 ## Themes and saved state
 
-Midnight Dark and Clean Light are available on Free. Emerald Pro and Cyber Neon unlock with the simulated Pro upgrade. Theme Studio lets you preview five colors, choose sharp/rounded/pill bubbles, save custom themes, and copy or import validated JSON codes. Imported names and hex colors are validated before use.
+All four built-in themes are available to everyone. Theme Studio lets you preview five colors, choose sharp/rounded/pill bubbles, save custom themes, and copy or import validated JSON codes. Imported names and hex colors are validated before use.
 
 Guest conversations, credits, model settings, legacy Gemini key, and themes use `localStorage` under **`orbit.workspace.v1`**. The sidebar downloads an Excel backup in either mode. Clearing browser storage resets the guest workspace. Unsaved custom color previews revert when the drawer closes.
 
@@ -101,7 +110,7 @@ In the guest Gemini flow, the key is stored in the browser and requests go direc
 
 ## Voice and accessibility
 
-Voice input uses `SpeechRecognition` / `webkitSpeechRecognition` where supported. Use Chrome or Edge on HTTPS or localhost and allow microphone access when your browser asks. Voice input and **Speak response** unlock with Pro or BYOK. Text-to-speech uses `speechSynthesis`; unavailable features provide a readable fallback. Speech recognition may use the browser vendor’s speech service.
+Voice input uses `SpeechRecognition` / `webkitSpeechRecognition` where supported. Use Chrome or Edge on HTTPS or localhost and allow microphone access when your browser asks. Text-to-speech uses `speechSynthesis`. Speech recognition may use the browser vendor’s speech service.
 
 The layout supports phones, tablets, and desktops, keyboard operation, labeled inputs, modal focus trapping, Escape to close dialogs, reduced-motion preferences, and readable Markdown. Press **Ctrl/Cmd+K** for a new conversation and **Shift+Enter** for a new line.
 
@@ -109,16 +118,12 @@ The layout supports phones, tablets, and desktops, keyboard operation, labeled i
 
 `npm test` covers local chat, themes, credit rules, Wikipedia, Gemini streaming, verified email sign-in, account isolation, simulated plan changes, administrator grants, provider key validation, OpenAI streaming, and Excel export. The integration suite uses simulated mail and provider responses.
 
-The public browser demo verified the default free balance, two successful Flash prompts taking it from 10 to 8, a live Wikipedia source badge, persistence of the selected theme and conversation after reload, the simulated Pro upgrade and switch back to Free, and access to developer settings at a 390 px viewport width.
-
-AWS Amplify deployed `orbit-ai` on branch `main` in Mumbai (`ap-south-1`). I opened the AWS URL and verified that **Daily summary** returned a reply and moved a fresh balance from 10 to 9 credits.
-
 ### Tests to add next
 
 | Priority | Test | Expected result |
 | -------- | ---- | --------------- |
-| 1 | Browser test for chat, one-credit and three-credit spending, Stop, and provider failure | The assistant updates as it streams. A successful message costs the correct amount. Stopping or failing refunds the reservation and clears the busy state. |
-| 2 | Browser tests for custom theme import, persistence, and isolated visitor sessions | Valid JSON survives reload. Invalid JSON shows an error and keeps the active theme. A fresh browser profile starts with its own conversation history and credits. |
+| 1 | Browser test for chat, Stop, and provider failure | The assistant updates as it streams. Stopping or failing clears the busy state. |
+| 2 | Browser tests for custom theme import, persistence, and isolated visitor sessions | Valid JSON survives reload. Invalid JSON shows an error and keeps the active theme. A fresh browser profile starts with an empty conversation list. |
 | 3 | Authorized live email, Gemini, and OpenAI smoke tests | Sign-in codes reach an email inbox, both connected providers stream with real API keys, and Demo mode remains available. |
 | 4 | Voice and accessibility checks on supported browsers and phones | Allowing the microphone transcribes speech, denying it produces a usable message, and the speech control starts and stops playback. Verify the on-screen keyboard, focus order, Escape, and dialog labels. |
 

@@ -99,14 +99,12 @@ export function DeveloperPanel({
               icon: Zap,
               name: modelNames[STANDARD_MODEL],
               description: "Fast, versatile, everyday thinking",
-              cost: "1 credit",
             },
             {
               id: ADVANCED_MODEL,
               icon: BrainCircuit,
               name: modelNames[ADVANCED_MODEL],
               description: "Deeper reasoning for complex tasks",
-              cost: "3 credits",
             },
           ] as const
         ).map(({ icon: Icon, ...m }) => (
@@ -120,7 +118,6 @@ export function DeveloperPanel({
               <strong>{m.name}</strong>
               <span>{m.description}</span>
             </div>
-            <span className="model-cost">{m.cost}</span>
             <span className="radio-dot" />
           </button>
         ))}
@@ -182,8 +179,7 @@ export function DeveloperPanel({
         <span className="small-badge">BYOK</span>
       </div>
       <p className="panel-description">
-        Connect directly to Gemini and skip Orbit’s credit limits. Your Google
-        API quota still applies.
+        Connect directly to Gemini with your Google API key. Google applies its own usage limits and pricing.
       </p>
       <label className="field-label" htmlFor="api-key">
         Gemini API key

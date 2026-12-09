@@ -1,10 +1,9 @@
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { CreditAction, CreditEntry, Credits, Workspace } from "../src/types";
+import type { AssetRef, CreditAction, CreditEntry, Credits, Workspace } from "../src/types";
 
-export class RequestError extends Error {
-  constructor(public status: number, message: string) { super(message); }
-}
+import { RequestError } from "./errors";
+export { RequestError } from "./errors";
 
 type User = { email: string; day: string; daily: number; extra: number; pro: number; workspace: string | null; revision: number };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -26,7 +25,14 @@ export function openStore(filename: string, secret: string) {
     CREATE TABLE IF NOT EXISTS codes (email TEXT PRIMARY KEY, digest TEXT NOT NULL, sent INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, email TEXT NOT NULL REFERENCES users(email), expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, email TEXT NOT NULL REFERENCES users(email), at INTEGER NOT NULL, label TEXT NOT NULL, amount INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS ledger_email ON ledger(email, id DESC);`);
+    CREATE INDEX IF NOT EXISTS ledger_email ON ledger(email, id DESC);
+    CREATE TABLE IF NOT EXISTS assets (id TEXT PRIMARY KEY, email TEXT NOT NULL REFERENCES users(email),
+      name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, bytes BLOB NOT NULL, created INTEGER NOT NULL,
+      share_hash TEXT, share_until INTEGER);
+    CREATE INDEX IF NOT EXISTS assets_owner ON assets(email, created DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS assets_share ON assets(share_hash);
+    CREATE TABLE IF NOT EXISTS hosted_usage (day TEXT NOT NULL, email TEXT NOT NULL, units INTEGER NOT NULL,
+      PRIMARY KEY(day, email));`);
 
   function user(email: string): User {
     db.prepare("UPDATE users SET day = ?, daily = 10 WHERE email = ? AND day <> ?").run(today(), email, today());
@@ -44,7 +50,37 @@ export function openStore(filename: string, secret: string) {
     catch (error) { db.exec("ROLLBACK"); throw error; }
   }
 
+  type AssetRow = Pick<AssetRef, "id" | "name" | "mime" | "size">;
+  const ref = (row: AssetRow): AssetRef => ({ id: row.id, name: row.name, mime: row.mime, size: row.size, location: "cloud" });
+  const ownedAsset = (email: string, id: string) => db.prepare("SELECT id,name,mime,size,bytes FROM assets WHERE email=? AND id=?").get(email, id) as (AssetRow & { bytes: Uint8Array }) | undefined;
+
   return {
+    saveAsset(email: string, name: string, mime: string, bytes: Uint8Array) {
+      return transaction(() => {
+        const used = db.prepare("SELECT COALESCE(SUM(size),0) AS bytes, COUNT(*) AS files FROM assets WHERE email=?").get(email) as { bytes: number; files: number };
+        if (used.files >= 250 || used.bytes + bytes.byteLength > 100 * 1024 * 1024) throw new RequestError(413, "Your Orbit cloud storage is full. Remove a file from Cloud files and try again.");
+        const id = randomUUID();
+        db.prepare("INSERT INTO assets (id,email,name,mime,size,bytes,created) VALUES (?,?,?,?,?,?,?)").run(id, email, name, mime, bytes.byteLength, bytes, Date.now());
+        return ref({ id, name, mime, size: bytes.byteLength });
+      });
+    },
+    listAssets(email: string) {
+      return (db.prepare("SELECT id,name,mime,size FROM assets WHERE email=? ORDER BY created DESC, rowid DESC").all(email) as AssetRow[]).map(ref);
+    },
+    asset: ownedAsset,
+    deleteAsset(email: string, id: string) {
+      return Boolean(db.prepare("DELETE FROM assets WHERE email=? AND id=?").run(email, id).changes);
+    },
+    shareAsset(email: string, id: string) {
+      const token = randomBytes(32).toString("base64url");
+      const expires = Date.now() + 7 * 86400000;
+      const result = db.prepare("UPDATE assets SET share_hash=?, share_until=? WHERE email=? AND id=?").run(digest(token), expires, email, id);
+      if (!result.changes) throw new RequestError(404, "This file is unavailable.");
+      return token;
+    },
+    sharedAsset(token: string) {
+      return db.prepare("SELECT name,mime,size,bytes FROM assets WHERE share_hash=? AND share_until>?").get(digest(token), Date.now()) as (Omit<AssetRow, "id"> & { bytes: Uint8Array }) | undefined;
+    },
     issueCode(email: string) {
       const issued = Date.now();
       db.prepare("DELETE FROM codes WHERE sent < ?").run(issued - CODE_MS);

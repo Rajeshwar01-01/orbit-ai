@@ -15,14 +15,13 @@ import {
 } from "lucide-react";
 import type { Message } from "../types";
 import { OrbitMark } from "./Brand";
+import { MessageAsset } from "./Files";
 
 interface Props {
   message: Message;
   streaming: boolean;
   status: string;
   developer: boolean;
-  canVoice: boolean;
-  onUpgrade: () => void;
   onError: (s: string) => void;
   onRetry?: () => void;
 }
@@ -31,8 +30,6 @@ export function MessageCard({
   streaming,
   status,
   developer,
-  canVoice,
-  onUpgrade,
   onError,
   onRetry,
 }: Props) {
@@ -62,10 +59,6 @@ export function MessageCard({
     }
   };
   const speak = () => {
-    if (!canVoice) {
-      onUpgrade();
-      return;
-    }
     if (!("speechSynthesis" in window)) {
       onError("Text-to-speech is not available in this browser.");
       return;
@@ -103,7 +96,7 @@ export function MessageCard({
           <strong>{m.role === "assistant" ? "Orbit" : "You"}</strong>
           {m.role === "assistant" && (
             <span className="message-mode">
-              {m.debug?.mode === "live" ? m.debug.provider === "openai" ? "OPENAI" : "GEMINI" : "DEMO"}
+              {streaming ? "WORKING" : m.debug?.mode === "live" ? m.debug.provider === "openai" ? "OPENAI" : "GEMINI" : "DEMO"}
             </span>
           )}
           <time dateTime={new Date(m.timestamp).toISOString()}>{time}</time>
@@ -119,10 +112,11 @@ export function MessageCard({
             </div>
           ) : (
             <div className={`markdown ${streaming ? "is-streaming" : ""}`}>
-              <ReactMarkdown
+                  <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 skipHtml
                 components={{
+                  img: ({ alt }) => <span>{alt || "Image reference"}</span>,
                   a: ({ children, href }) => (
                     <a href={href} target="_blank" rel="noopener noreferrer">
                       {children}
@@ -135,6 +129,7 @@ export function MessageCard({
             </div>
           )}
         </div>
+        {!!m.assets?.length && <div className="orbit-message-files">{m.assets.map(file => <MessageAsset key={file.id} file={file} onError={onError} />)}</div>}
         {!!m.sources?.length && (
           <div className="source-list">
             {m.sources.map((s) => (

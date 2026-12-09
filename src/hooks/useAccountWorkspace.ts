@@ -5,16 +5,18 @@ import { loadState } from "../lib/storage";
 
 type Sync = { revision: number; last: string; running?: Promise<void>; blocked?: boolean };
 
-export function useAccountWorkspace({ state, setState, busy, notice }: {
+export function useAccountWorkspace({ state, setState, busy, notice, enabled }: {
   state: AppState;
   setState: Dispatch<SetStateAction<AppState>>;
   busy: boolean;
   notice: (text: string) => void;
+  enabled: boolean;
 }) {
   const [account, setAccount] = useState<AccountView | null>(null);
-  const [loadingAccount, setLoadingAccount] = useState(true);
+  const [loadingAccount, setLoadingAccount] = useState(enabled);
   const [providerSelection, selectProvider] = useState<Provider | "demo">("demo");
-  const provider: Provider | "demo" = providerSelection !== "demo" && account?.providers.includes(providerSelection) ? providerSelection : "demo";
+  const [providerKeys, setProviderKeys] = useState<Partial<Record<Provider, string>>>({});
+  const provider: Provider | "demo" = providerSelection !== "demo" && (account?.providers.includes(providerSelection) || (providerSelection === "gemini" && account?.hostedGemini)) ? providerSelection : "demo";
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
   const sync = useRef<Sync | null>(null);
@@ -27,19 +29,21 @@ export function useAccountWorkspace({ state, setState, busy, notice }: {
     sync.current = { revision: view.revision, last: JSON.stringify(workspaceFrom(next)) };
     latest.current = next;
     setAccount(view);
+    setProviderKeys({});
     setSyncError("");
-    selectProvider(view.providers[0] ?? "demo");
+    selectProvider(view.providers[0] ?? (view.hostedGemini ? "gemini" : "demo"));
     setState(next);
   }, [setState]);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     api<{ account: AccountView | null }>("/account", "GET", undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]))
       .then(response => { if (!controller.signal.aborted && response.account) enterAccount(response.account); })
       .catch(() => {})
       .finally(() => { if (!controller.signal.aborted) setLoadingAccount(false); });
     return () => controller.abort();
-  }, [enterAccount]);
+  }, [enabled, enterAccount]);
 
   const flush = useCallback(async () => {
     const tracking = sync.current;
@@ -100,18 +104,25 @@ export function useAccountWorkspace({ state, setState, busy, notice }: {
     // A changed workspace in another tab can be exported locally even if its revision can no longer be saved.
     try { await flush(); }
     catch { throw new Error("Your latest changes could not sync. Download the Excel workbook before signing out, or try signing out again after reconnecting."); }
+    if (account?.authMode === "chatgpt") {
+      window.location.assign("/signout-with-chatgpt?return_to=%2F");
+      return;
+    }
     try { await api("/auth/logout", "POST"); }
     catch (error) { if (!(error instanceof AccountError && error.status === 401)) throw error; }
     sync.current = null;
     setAccount(null);
     setSyncError("");
     selectProvider("demo");
+    setProviderKeys({});
     setState(loadState());
     notice("Signed out of Orbit.");
   };
 
   return { account, loadingAccount, provider, selectProvider, enterAccount, signOut, updateBalance, syncing, syncError,
     signedIn,
+    providerKey: provider === "demo" ? undefined : providerKeys[provider],
+    setProviderKey: (provider: Provider, key?: string) => setProviderKeys(current => ({ ...current, [provider]: key })),
     setProviders: (providers: Provider[]) => setAccount(current => current && { ...current, providers }),
   };
 }

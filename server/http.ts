@@ -6,7 +6,8 @@ import type { Provider, Workspace } from "../src/types";
 import { checkProvider, decodeChatInput, respondWithProvider } from "./providers";
 import { normalizeEmail, RequestError, SESSION_SECONDS, type openStore } from "./store";
 import { cleanWorkspace } from "./workspace";
-import { ADVANCED_MODEL } from "../src/lib/models";
+import { isImage, knownId, maxAssetRequest, maxContextBytes, maxFiles } from "../src/lib/files";
+import { decodeAsset } from "./files";
 
 type Options = {
   store: ReturnType<typeof openStore>;
@@ -16,6 +17,7 @@ type Options = {
   adminEmails?: string[];
   check?: typeof checkProvider;
   respond?: typeof respondWithProvider;
+  hostedGemini?: { key: string };
 };
 
 const types: Record<string, string> = {
@@ -49,7 +51,18 @@ async function body(req: IncomingMessage, limit = 16384): Promise<Record<string,
   } catch { throw new RequestError(400, "The JSON request is invalid."); }
 }
 
-export function createOrbitServer({ store, origin, staticDir, sendCode, adminEmails = [], check = checkProvider, respond = respondWithProvider }: Options) {
+function serveFile(res: ServerResponse, asset: { name: string; mime: string; bytes: Uint8Array } | undefined) {
+  if (!asset) throw new RequestError(404, "This file is unavailable or its link expired.");
+  const filename = encodeURIComponent(asset.name).replace(/['()*]/g, character => `%${character.charCodeAt(0).toString(16)}`);
+  res.writeHead(200, {
+    "Content-Type": asset.mime, "Content-Length": asset.bytes.byteLength,
+    "Content-Disposition": `attachment; filename*=UTF-8''${filename}`,
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  });
+  res.end(asset.bytes);
+}
+
+export function createOrbitServer({ store, origin, staticDir, sendCode, adminEmails = [], check = checkProvider, respond = respondWithProvider, hostedGemini }: Options) {
   const allowedAdmins = new Set(adminEmails.map(normalizeEmail));
   const root = staticDir && resolve(staticDir);
   const secure = new URL(origin).protocol === "https:" ? "; Secure" : "";
@@ -66,7 +79,7 @@ export function createOrbitServer({ store, origin, staticDir, sendCode, adminEma
     rate.set(id, window);
   }
   function view(email: string, hash: string) {
-    return { email, verified: true as const, admin: allowedAdmins.has(email), providers: [...(credentials.get(hash)?.keys.keys() ?? [])], ...store.account(email) };
+    return { email, verified: true as const, admin: allowedAdmins.has(email), providers: [...(credentials.get(hash)?.keys.keys() ?? [])], hostedGemini: !!hostedGemini, ...store.account(email) };
   }
   function balance(email: string) {
     const { credits, ledger } = store.account(email);
@@ -97,6 +110,11 @@ export function createOrbitServer({ store, origin, staticDir, sendCode, adminEma
       if (method !== "GET" && req.headers.origin !== origin) throw new RequestError(403, "This request must come from the Orbit website.");
       const route = method + " " + path;
       const session = store.session(tokenFrom(req));
+      const share = /^\/api\/share\/([\w-]{43})$/.exec(path);
+      if (method === "GET" && share) {
+        throttle("share:" + (req.socket.remoteAddress || "unknown"), 120);
+        return serveFile(res, store.sharedAsset(share[1]));
+      }
       if (route === "GET /api/config") return json(res, { emailEnabled: !!sendCode });
       if (route === "GET /api/account") return json(res, { account: session ? view(session.email, session.hash) : null });
       if (route === "POST /api/auth/request" || route === "POST /api/auth/verify") {
@@ -118,6 +136,25 @@ export function createOrbitServer({ store, origin, staticDir, sendCode, adminEma
       }
       if (!session) throw new RequestError(401, "Sign in with a verified Orbit account to continue.");
       const { email, hash, expires } = session;
+      if (route === "GET /api/assets") return json(res, { files: store.listAssets(email) });
+      if (route === "POST /api/assets") {
+        throttle(`uploads:${email}`, 50);
+        const { name, mime, bytes } = decodeAsset(await body(req, maxAssetRequest));
+        return json(res, store.saveAsset(email, name, mime, bytes), 201);
+      }
+      const match = /^\/api\/assets\/([^/]+)(\/share)?$/.exec(path);
+      if (match && knownId(match[1])) {
+        const id = match[1];
+        if (!match[2] && method === "GET") return serveFile(res, store.asset(email, id));
+        if (!match[2] && method === "DELETE") {
+          if (!store.deleteAsset(email, id)) throw new RequestError(404, "This file is unavailable.");
+          return json(res, { deleted: true });
+        }
+        if (match[2] && method === "POST") {
+          const token = store.shareAsset(email, id);
+          return json(res, { url: `${origin}/api/share/${token}` });
+        }
+      }
       if (route === "POST /api/auth/logout") {
         if (inFlight.has(email)) throw new RequestError(409, "Wait for the current reply to stop before signing out.");
         credentials.delete(hash);
@@ -166,31 +203,44 @@ export function createOrbitServer({ store, origin, staticDir, sendCode, adminEma
         if (inFlight.has(email)) throw new RequestError(409, "Wait for the current reply to finish.");
         if (data.provider !== "gemini" && data.provider !== "openai" && data.provider !== "demo") throw new RequestError(400, "Choose an available provider.");
         const provider = data.provider === "demo" ? null : data.provider;
-        const key = provider ? credentials.get(hash)?.keys.get(provider) : "";
+        const personalKey = provider ? credentials.get(hash)?.keys.get(provider) : "";
+        const hosted = !personalKey && provider === "gemini" ? hostedGemini : undefined;
+        const key = personalKey || hosted?.key;
         if (provider && !key) throw new RequestError(409, "Reconnect this provider in Developer options, or switch to Demo.");
         let input: ReturnType<typeof decodeChatInput>;
         try { input = decodeChatInput(data); }
         catch { throw new RequestError(400, "Send a valid message before requesting a reply."); }
-        const cost = provider ? 0 : input.settings.model === ADVANCED_MODEL ? 3 : 1;
-        const { credits } = store.account(email);
-        if (!credits.pro && credits.daily + credits.extra < cost) throw new RequestError(402, "You’re out of Orbit credits. Choose a plan, add a pack, or connect a provider.");
+        const mode = data.mode === "image" || data.mode === "document" ? data.mode : "chat";
+        const ids = data.assetIds ?? [];
+        if (!Array.isArray(ids) || ids.length > maxFiles || ids.some(id => !knownId(id))) throw new RequestError(400, "Invalid attachment selection.");
+        const assets = [...new Set<string>(ids)].map(id => store.asset(email, id));
+        if (assets.some(asset => !asset)) throw new RequestError(404, "An attached file is unavailable in this account.");
+        const attachments = assets.flatMap(asset => asset ? [asset] : []);
+        if (attachments.reduce((total, asset) => total + asset.size, 0) > maxContextBytes) throw new RequestError(413, "Attach at most 12 MB per request.");
+        if (mode === "image" && attachments.some(asset => !isImage(asset.mime))) throw new RequestError(400, "Attach an image as a reference when generating images.");
+        if (!provider && (mode !== "chat" || attachments.length)) throw new RequestError(409, "Connect Gemini or OpenAI to analyze attachments or generate files.");
+        const files = attachments.map(asset => ({ name: asset.name, mime: asset.mime, data: Buffer.from(asset.bytes).toString("base64") }));
         inFlight.add(email);
         const controller = new AbortController();
         res.once("close", () => { if (!res.writableEnded) controller.abort(); });
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(85000)]);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(mode === "image" ? 125000 : 85000)]);
         res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "X-Accel-Buffering": "no" });
         res.flushHeaders();
         const emit = (event: object) => { if (!res.destroyed) res.write(JSON.stringify(event) + "\n"); };
         let emitted = "";
         try {
-          const result = await respond({ ...input, signal, onStatus: value => emit({ type: "status", value }), onText: value => {
+          const result = await respond({ ...input, files, mode, signal, onStatus: value => emit({ type: "status", value }), onText: value => {
             emit({ type: "text", value: value.startsWith(emitted) ? value.slice(emitted.length) : value, replace: !value.startsWith(emitted) });
             emitted = value;
           } }, provider, key ?? "");
           signal.throwIfAborted();
           if (!result.text.trim()) throw new Error("The provider returned an empty reply.");
-          store.spend(email, cost);
-          emit({ type: "done", result, ...balance(email) });
+          const { generated, ...message } = result;
+          if (generated) {
+            const { name, mime, bytes } = decodeAsset(generated);
+            message.assets = [store.saveAsset(email, name, mime, bytes)];
+          }
+          emit({ type: "done", result: message, ...balance(email) });
         } catch (error) {
           emit({ type: "error", message: signal.aborted ? "The provider request timed out." : error instanceof Error ? error.message : "The assistant could not finish this request." });
         } finally { inFlight.delete(email); res.end(); }

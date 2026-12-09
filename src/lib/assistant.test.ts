@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSSE, runAssistant } from "./assistant";
 import { defaultState } from "./storage";
 import type { Message, Settings } from "../types";
+import { requestedMode, textOf } from "./files";
 
 afterEach(() => vi.unstubAllGlobals());
 const message: Message = {
@@ -35,6 +36,29 @@ const chunk = (parts: unknown[]) => ({
 });
 
 describe("Gemini streaming and tools", () => {
+  it("uses the image model for image requests and returns its actual output bytes", async () => {
+    const image = { type: "image", mime_type: "image/png", data: "iVBORw0KGgo=" };
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ steps: [{ type: "model_output", content: [image] }] })));
+    vi.stubGlobal("fetch", fetcher);
+    const prompt = "Can you create an image of a river?";
+    const result = await runAssistant({ messages: [{ ...message, content: prompt }], settings: settings(), mode: requestedMode(prompt), signal: new AbortController().signal, onText: vi.fn(), onStatus: vi.fn() });
+    expect(fetcher.mock.calls[0][0]).toContain("/v1beta/interactions");
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ model: "gemini-3.1-flash-image", store: false, response_format: { type: "image" } });
+    expect(result.generated).toEqual({ name: "orbit-image.png", mime: image.mime_type, data: image.data });
+  });
+
+  it("sends attached file content as context and packages a generated document for download", async () => {
+    const fetcher = vi.fn().mockResolvedValue(stream([chunk([{ text: "```csv\nTopic,Value\nOrbit,42\n```" }])]));
+    vi.stubGlobal("fetch", fetcher);
+    const prompt = "Create a CSV from these notes";
+    const result = await runAssistant({ messages: [{ ...message, content: prompt }], settings: settings(), mode: requestedMode(prompt), files: [{ name: "notes.txt", mime: "text/plain", data: btoa("Orbit has value 42.") }], signal: new AbortController().signal, onText: vi.fn(), onStatus: vi.fn() });
+    const request = JSON.parse(fetcher.mock.calls[0][1].body);
+    expect(request.contents[0].parts[1].text).toContain("Orbit has value 42.");
+    expect(request.systemInstruction.parts[0].text).toContain("Return only its contents");
+    expect(result.generated?.name).toBe("orbit-document.csv");
+    expect(textOf(result.generated!)).toBe("Topic,Value\nOrbit,42\n");
+    expect(requestedMode("Explain how to generate an image")).toBe("chat");
+  });
   it("retains an incomplete SSE event for the next chunk", () => {
     const parsed = parseSSE('data: {"candidates":[]}\r\n\r\ndata: {"ca');
     expect(parsed.events).toHaveLength(1);

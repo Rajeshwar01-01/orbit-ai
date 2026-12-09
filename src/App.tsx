@@ -4,8 +4,8 @@ import {
   Menu,
   ChevronDown,
   Code2,
-  Sparkles,
-  Zap,
+  Cloud,
+  FolderOpen,
   Check,
   X,
   MessageSquare,
@@ -16,26 +16,21 @@ import {
 import type {
   AppState,
   Conversation,
-  CreditAction,
   Message,
   Panel,
+  ReplyMode,
   Settings,
   Theme,
 } from "./types";
-import {
-  charge,
-  dayKey,
-  freshConversation,
-  loadState,
-  rollover,
-  STORAGE_KEY,
-} from "./lib/storage";
+import { freshConversation, loadState, STORAGE_KEY } from "./lib/storage";
 import { builtInThemes, themeVariables } from "./lib/themes";
 import { runAssistant, type AssistantRequest } from "./lib/assistant";
-import { AccountError, api, providerName, runAccountChat, type Balance } from "./lib/account";
+import { providerName, runAccountChat } from "./lib/account";
 import { downloadWorkbook, orbitWorkbook } from "./lib/workbook";
-import { ADVANCED_MODEL } from "./lib/models";
 import { useAccountWorkspace } from "./hooks/useAccountWorkspace";
+import { useAttachments } from "./hooks/useAttachments";
+import { contextAssets, isAudio, isImage, requestedMode } from "./lib/files";
+import { attachmentData, saveFile } from "./lib/browserFiles";
 import { Sidebar } from "./components/Sidebar";
 import { Welcome } from "./components/Welcome";
 import { Composer } from "./components/Composer";
@@ -43,22 +38,23 @@ import { MessageCard } from "./components/MessageCard";
 import { Dialog } from "./components/Dialog";
 import { ThemeStudio } from "./components/ThemeStudio";
 import { DeveloperPanel, Toggle } from "./components/DeveloperPanel";
-import { Pricing } from "./components/Pricing";
-import { AccountPanel, PlansPanel, ProviderControls } from "./components/AccountPanels";
+import { AccountPanel, ProviderControls } from "./components/AccountPanels";
+import { FileLibrary } from "./components/Files";
 
-const utcDay = () => new Date().toISOString().slice(0, 10);
+const browserOnly = import.meta.env.MODE === "pages";
 
 export default function App() {
   const [state, setState] = useState<AppState>(loadState);
   const [input, setInput] = useState("");
+  const [replyMode, setReplyMode] = useState<ReplyMode>("chat");
   const [panel, setPanel] = useState<Panel>(null);
   const [preview, setPreview] = useState<Theme | null>(null);
-  const [pricing, setPricing] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [busyId, setBusyId] = useState("");
   const [status, setStatus] = useState("Orbit is thinking…");
   const [toast, setToast] = useState("");
   const [deleteId, setDeleteId] = useState("");
+  const [projectDraft, setProjectDraft] = useState<{ chatId: string; name: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -74,11 +70,11 @@ export default function App() {
     ) ?? builtInThemes[0];
   const theme = panel === "themes" && preview ? preview : activeTheme;
   const notice = useCallback((text: string) => setToast(text), []);
-  const { account, provider, loadingAccount, selectProvider, enterAccount, setProviders, signOut, signedIn, syncing, syncError, updateBalance } = useAccountWorkspace({ state, setState, busy: !!busyId, notice });
-  const credits = rollover(state.credits, account ? utcDay() : dayKey());
+  const { account, provider, providerKey, setProviderKey, loadingAccount, selectProvider, enterAccount, setProviders, signOut, signedIn, syncing, syncError, updateBalance } = useAccountWorkspace({ state, setState, busy: !!busyId, notice, enabled: !browserOnly });
+  const libraryName = account ? "Cloud files" : "Saved files";
   const isLive = account ? provider !== "demo" : !!state.settings.apiKey && !state.settings.demo;
   const connectedName = provider === "demo" ? "Gemini" : providerName[provider];
-  const byok = account ? provider !== "demo" : !!state.settings.apiKey;
+  const attachments = useAttachments(`${account?.email ?? "guest"}:${active.id}`, !!account, notice);
 
   useEffect(() => {
     if (account || loadingAccount) return;
@@ -104,22 +100,6 @@ export default function App() {
     };
   }, [state, account, loadingAccount, signedIn]);
   useEffect(() => {
-    const refresh = () => {
-      const date = account ? utcDay() : dayKey();
-      setState((s) =>
-        s.credits.date === date
-          ? s
-          : { ...s, credits: rollover(s.credits, date) },
-      );
-    };
-    const timer = setInterval(refresh, 30000);
-    window.addEventListener("focus", refresh);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [account?.email]);
-  useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 6500);
     return () => clearTimeout(timer);
@@ -135,6 +115,7 @@ export default function App() {
     stickRef.current = true;
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
     setInput("");
+    setReplyMode("chat");
   }, [state.activeId]);
   useEffect(
     () => () => {
@@ -171,12 +152,13 @@ export default function App() {
       ...s,
       conversations: s.conversations.map((c) => (c.id === id ? fn(c) : c)),
     }));
-  const newChat = useCallback(() => {
+  const newChat = useCallback((project?: string) => {
     setInput("");
+    setReplyMode("chat");
     setState((s) => {
-      const empty = s.conversations.find((c) => !c.messages.length);
+      const empty = s.conversations.find((c) => !c.messages.length && c.project === project);
       if (empty) return { ...s, activeId: empty.id };
-      const c = freshConversation();
+      const c = { ...freshConversation(), project };
       return { ...s, conversations: [c, ...s.conversations], activeId: c.id };
     });
     closePanel();
@@ -193,30 +175,31 @@ export default function App() {
   }, [newChat]);
 
   async function send(text: string, retry = false) {
-    const prompt = text.trim();
-    if (!prompt || abortRef.current) return;
+    if (abortRef.current || attachments.uploading) return;
     if (loadingAccount) { notice("Orbit is checking your session. Try sending again in a moment."); return; }
+    const s = stateRef.current;
+    const conversation = s.conversations.find(c => c.id === s.activeId) ?? s.conversations[0];
+    const previous = retry ? conversation.messages.findLast(message => message.role === "user") : undefined;
+    const files = retry ? previous?.assets ?? [] : attachments.files;
+    const mode = requestedMode(text, retry ? previous?.mode : replyMode);
+    const attachmentPrompt = files.some(file => isAudio(file.mime))
+      ? "Listen to my voice note and respond to the question or request I speak."
+      : "Summarize the attached files and explain the important points.";
+    const prompt = text.trim() || (files.length && mode === "chat" ? attachmentPrompt : "");
+    if (!prompt) { if (files.length) notice("Describe what you want Orbit to create."); return; }
     if (prompt.length > 12000) {
       notice("Please keep each message under 12,000 characters.");
       return;
     }
-    const s = stateRef.current;
-    const conversation = s.conversations.find((c) => c.id === s.activeId)!;
-    const cost = s.settings.model === ADVANCED_MODEL ? 3 : 1;
-    const before = rollover(s.credits, account ? utcDay() : dayKey());
-    const nextCredits = account ? before : charge(before, cost, !!s.settings.apiKey.trim());
-    if (!nextCredits) {
-      setPricing(true);
-      notice(
-        "You’ve used today’s credits. Add a pack, try Pro, or connect your own key.",
-      );
+    if (!isLive && (mode !== "chat" || files.length)) {
+      notice("Connect a live AI model in Developer options to read a file or generate an image or document.");
+      openPanel("developer");
       return;
     }
-    const reserved = {
-      daily: before.daily - nextCredits.daily,
-      extra: before.extra - nextCredits.extra,
-      date: before.date,
-    };
+    if (mode === "image" && files.some(file => !isImage(file.mime))) {
+      notice("For image generation, attach only image references. Switch off Generate image to analyze a PDF or text file.");
+      return;
+    }
     const controller = new AbortController();
     abortRef.current = controller;
     const id = crypto.randomUUID(),
@@ -226,6 +209,8 @@ export default function App() {
       role: "user",
       content: prompt,
       timestamp: Date.now(),
+      assets: files.length ? files : undefined,
+      mode,
     };
     const bot: Message = {
       id,
@@ -239,13 +224,12 @@ export default function App() {
       history = lastUser < 0 ? [] : history.slice(0, lastUser);
     }
     history = [...history, user];
-    setInput("");
+    if (!retry) { setInput(""); attachments.clear(); setReplyMode("chat"); }
     setBusyId(id);
     setStatus("Orbit is thinking…");
     stickRef.current = true;
     setState((current) => ({
       ...current,
-      credits: nextCredits,
       conversations: current.conversations.map((c) =>
         c.id === convId
           ? {
@@ -263,25 +247,13 @@ export default function App() {
         ...c,
         messages: c.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)),
       }));
-    const refund = () =>
-      setState((current) => {
-        const c = rollover(current.credits);
-        if (signedIn()) return current;
-        return {
-          ...current,
-          credits: {
-            ...c,
-            daily:
-              reserved.date === c.date
-                ? Math.min(10, c.daily + reserved.daily)
-                : c.daily,
-            extra: c.extra + reserved.extra,
-          },
-        };
-      });
     try {
+      const fileContext = !isLive ? [] : mode === "image" ? files : contextAssets(history, account ? "cloud" : "browser");
+      if (!account && fileContext.length) setStatus("Reading attachments…");
       const request: AssistantRequest = {
         messages: history,
+        files: account ? undefined : await Promise.all(fileContext.map(attachmentData)),
+        mode,
         settings: { ...s.settings },
         signal: controller.signal,
         onText: (content) => {
@@ -290,22 +262,24 @@ export default function App() {
         },
         onStatus: setStatus,
       };
-      const result = account ? await runAccountChat(request, provider).then(({ result, ...balance }) => { updateBalance(balance); return result; }) : await runAssistant(request);
+      controller.signal.throwIfAborted();
+      const result = account ? await runAccountChat(request, provider, fileContext.map(file => file.id), providerKey).then(({ result, ...balance }) => { updateBalance(balance); return result; }) : await runAssistant(request);
+      controller.signal.throwIfAborted();
+      const generated = result.generated ? [await saveFile(result.generated, false)] : result.assets;
       patchBot({
         content: result.text,
         sources: result.sources,
         debug: result.debug,
         note: result.note,
+        assets: generated,
       });
     } catch (e) {
-      if (!account) refund();
-      if (account && e instanceof AccountError && e.status === 402) setPricing(true);
       if (controller.signal.aborted)
         patchBot({
           content:
             partial ||
             "Response stopped. Send a message whenever you’re ready.",
-          note: account ? "Response stopped" : "Stopped · credits refunded",
+          note: "Response stopped",
         });
       else
         patchBot({
@@ -314,7 +288,6 @@ export default function App() {
               ? e.message
               : "Something went wrong. Please try again.",
           error: true,
-          note: "No credits charged for this response.",
         });
     } finally {
       abortRef.current = null;
@@ -322,17 +295,8 @@ export default function App() {
     }
   }
   const exportChats = () => {
-    downloadWorkbook(orbitWorkbook(state.conversations, credits, account));
+    downloadWorkbook(orbitWorkbook(state.conversations, state.credits, account));
     notice("Excel workbook downloaded.");
-  };
-  const changePlan = async (action: CreditAction) => {
-    try {
-      if (account) updateBalance(await api<Balance>("/plan", "POST", { action }));
-      else setState(s => ({ ...s, credits: action === "topup" ? { ...s.credits, extra: s.credits.extra + 100 } : { ...s.credits, pro: action === "pro" } }));
-      if (action === "free") setState(s => ["emerald", "cyber"].includes(s.themeId) ? { ...s, themeId: "midnight" } : s);
-      setPricing(false);
-      notice(action === "pro" ? "Test Pro activated. No payment was collected." : action === "topup" ? "100 test credits added." : "Switched to Free.");
-    } catch (error) { notice(error instanceof Error ? error.message : "The plan could not be updated."); }
   };
   const deleteConversation = () => {
     if (!deleteId) return;
@@ -374,12 +338,11 @@ export default function App() {
           updateConversation(id, (c) => ({ ...c, title }))
         }
         onPanel={openPanel}
-        onUpgrade={() => openPanel("plans")}
-        pro={credits.pro}
         open={mobileNav}
         onClose={() => setMobileNav(false)}
         onExport={exportChats}
         accountEmail={account?.email}
+        browserOnly={browserOnly}
       />
       <main className="main-workspace">
         <header className="topbar">
@@ -420,21 +383,10 @@ export default function App() {
               />
             </div>
             <div className="header-separator" />
-            <button className="credits-button" onClick={() => openPanel("plans")}>
-              <Zap size={15} />
-              <span>
-                {credits.pro
-                  ? "Pro Plan · Unlimited"
-                  : byok
-                    ? "BYOK · No limits"
-                    : `Free Plan: ${credits.daily}/10 Credits`}
-              </span>
-              {!credits.pro && credits.extra > 0 && <b>+{credits.extra}</b>}
-            </button>
-            <button className="upgrade-button" onClick={() => setPricing(true)}>
-              <Sparkles size={14} />
-              <span>{credits.pro ? "Pro active" : "Upgrade"}</span>
-            </button>
+            {!browserOnly && <button className="upgrade-button" aria-label={account ? "Open cloud files" : "Open Orbit account"} onClick={() => openPanel(account ? "files" : "account")}>
+              <Cloud size={16} />
+              <span>{account ? "Cloud files" : "Sign in"}</span>
+            </button>}
           </div>
         </header>
         <div className="workspace-content">
@@ -449,6 +401,9 @@ export default function App() {
                   : "Good things start with a question."}
               </span>
             </div>
+            <button className="icon-button" aria-label="Move conversation to a project" title={active.project ? `Project: ${active.project}` : "Move to project"} onClick={() => setProjectDraft({ chatId: active.id, name: active.project ?? "" })}>
+              <FolderOpen size={17} />
+            </button>
             <button
               className="icon-button"
               aria-label="Open theme studio"
@@ -486,8 +441,6 @@ export default function App() {
                     streaming={busyId === m.id}
                     status={status}
                     developer={state.settings.developer}
-                    canVoice={credits.pro || byok}
-                    onUpgrade={() => setPricing(true)}
                     onError={notice}
                     onRetry={
                       m.role === "assistant" &&
@@ -515,6 +468,7 @@ export default function App() {
           </div>
           {account && (syncError || syncing) && <p className={`sync-status ${syncError ? "sync-error" : ""}`} role={syncError ? "alert" : "status"}>{syncError || "Saving to your account…"}{syncError && <button className="text-link" onClick={exportChats}>Export to Excel</button>}</p>}
           <Composer
+            key={active.id}
             value={input}
             onChange={setInput}
             onSend={(text) => void send(text)}
@@ -528,27 +482,23 @@ export default function App() {
             }
             onDeveloper={() => openPanel("developer")}
             onError={notice}
-            canVoice={credits.pro || byok}
-            onUpgrade={() => setPricing(true)}
+            files={attachments.files}
+            uploading={attachments.uploading}
+            mode={replyMode}
+            onMode={setReplyMode}
+            onAttach={files => void attachments.attachUploads(files)}
+            onRemove={attachments.remove}
+            onLibrary={() => openPanel("files")}
+            libraryName={libraryName}
             empty={!active.messages.length}
           />
         </div>
-        {!credits.pro && (
-          <div className="ad-banner">
-            <span className="ad-label">SPONSOR SPACE</span>
-            <span>A small space for great discoveries.</span>
-            <span className="ad-placeholder">Ad placeholder</span>
-            <button onClick={() => setPricing(true)}>
-              Go ad-free with Pro
-            </button>
-          </div>
-        )}
       </main>
       {panel && (
         <Dialog
-          title={{ themes: "Theme studio", developer: "Developer options", account: "Orbit account", plans: "Plans and credits" }[panel]}
+          title={{ themes: "Theme studio", developer: "Developer options", account: "Orbit account", files: libraryName }[panel]}
           subtitle={
-            panel === "themes" ? "Personalize your workspace." : panel === "developer" ? "Set up providers and tune their responses." : panel === "account" ? "Keep your workspace across devices." : "Manage your balance and credit activity."
+            panel === "themes" ? "Personalize your workspace." : panel === "developer" ? "Set up providers and tune their responses." : panel === "account" ? "Keep your free workspace across devices." : "Reuse files across saved conversations."
           }
           onClose={closePanel}
           drawer
@@ -557,7 +507,6 @@ export default function App() {
             <ThemeStudio
               active={activeTheme}
               custom={state.customThemes}
-              pro={credits.pro}
               onSelect={(t) => {
                 setState((s) => ({ ...s, themeId: t.id }));
                 setPreview(null);
@@ -573,43 +522,46 @@ export default function App() {
                 setPreview(null);
               }}
               onError={notice}
-              onUpgrade={() => {
-                closePanel();
-                setPricing(true);
-              }}
             />
+          ) : panel === "files" ? (
+            <FileLibrary signedIn={!!account} disabled={!!busyId || attachments.uploading} onAttach={file => {
+              const attached = attachments.attachExisting(file);
+              if (attached) closePanel();
+            }} onDelete={id => {
+              attachments.remove(id);
+              setState(current => ({ ...current, conversations: current.conversations.map(chat => ({ ...chat, messages: chat.messages.map(message => ({ ...message, assets: message.assets?.filter(file => file.id !== id) })) })) }));
+            }} />
           ) : panel === "account" ? (
             <AccountPanel account={account} replying={!!busyId} onSignIn={view => {
               if (abortRef.current) abortRef.current.abort();
               enterAccount(view);
               notice("Your Orbit email is verified.");
             }} onSignOut={signOut} />
-          ) : panel === "plans" ? (
-            <PlansPanel account={account} credits={credits} onBalance={updateBalance} onExport={exportChats} onPricing={() => { closePanel(); setPricing(true); }} />
           ) : (
             <DeveloperPanel
               settings={state.settings}
               onChange={updateSettings}
               onNotice={notice}
               openAI={provider === "openai"}
-              onAccount={() => openPanel("account")}
-              accountControls={account ? <ProviderControls account={account} active={provider} onActive={selectProvider} onProviders={setProviders} /> : undefined}
+              onAccount={browserOnly ? undefined : () => openPanel("account")}
+              accountControls={account ? <ProviderControls account={account} active={provider} onActive={selectProvider} onProviders={setProviders} onSessionKey={setProviderKey} /> : undefined}
             />
           )}
         </Dialog>
       )}
-      {pricing && (
-        <Pricing
-          pro={credits.pro}
-          onClose={() => setPricing(false)}
-          onPro={() => changePlan("pro")}
-          onFree={() => changePlan("free")}
-          onTopUp={() => changePlan("topup")}
-          onBYOK={() => {
-            setPricing(false);
-            openPanel("developer");
-          }}
-        />
+      {projectDraft && (
+        <Dialog title="Move to project" subtitle="Group related conversations. Leave the project name empty to remove it from a project." onClose={() => setProjectDraft(null)}>
+          <form className="drawer-content account-form" onSubmit={event => {
+            event.preventDefault();
+            updateConversation(projectDraft.chatId, chat => ({ ...chat, project: projectDraft.name.trim() || undefined }));
+            setProjectDraft(null);
+          }}>
+            <label className="field-label" htmlFor="orbit-project-name">Project name</label>
+            <input id="orbit-project-name" className="field" list="orbit-projects" maxLength={60} value={projectDraft.name} onChange={event => setProjectDraft({ ...projectDraft, name: event.target.value })} />
+            <datalist id="orbit-projects">{Array.from(new Set(state.conversations.flatMap(chat => chat.project ? [chat.project] : []))).map(name => <option key={name} value={name} />)}</datalist>
+            <button className="primary-button">Save project</button>
+          </form>
+        </Dialog>
       )}
       {deleteId && (
         <Dialog

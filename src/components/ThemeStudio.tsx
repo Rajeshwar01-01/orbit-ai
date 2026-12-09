@@ -4,7 +4,6 @@ import {
   Copy,
   Download,
   Upload,
-  LockKeyhole,
   Palette,
   Trash2,
   Sparkles,
@@ -16,13 +15,11 @@ import { OrbitMark } from "./Brand";
 interface Props {
   active: Theme;
   custom: Theme[];
-  pro: boolean;
   onSelect: (t: Theme) => void;
   onPreview: (t: Theme) => void;
   onSave: (t: Theme) => void;
   onDelete: (id: string) => void;
   onError: (s: string) => void;
-  onUpgrade: () => void;
 }
 const colors: {
   key: "background" | "surface" | "accent" | "userBubble" | "botBubble";
@@ -76,11 +73,7 @@ export function ThemeStudio(p: Props) {
       );
     }
   };
-  const select = (t: Theme, locked: boolean) => {
-    if (locked) {
-      p.onUpgrade();
-      return;
-    }
+  const select = (t: Theme) => {
     p.onSelect(t);
     setDraft({ ...t, name: "My custom theme" });
   };
@@ -94,11 +87,11 @@ export function ThemeStudio(p: Props) {
         your own.
       </p>
       <div className="theme-grid">
-        {builtInThemes.map((t, i) => (
+        {builtInThemes.map((t) => (
           <button
             key={t.id}
             className={`theme-preset ${p.active.id === t.id ? "chosen" : ""}`}
-            onClick={() => select(t, i > 1 && !p.pro)}
+            onClick={() => select(t)}
           >
             <span
               className="theme-thumbnail"
@@ -118,7 +111,6 @@ export function ThemeStudio(p: Props) {
             </span>
             <span className="preset-name">
               {t.name}
-              {i > 1 && !p.pro && <LockKeyhole size={12} />}
             </span>
           </button>
         ))}
@@ -128,7 +120,7 @@ export function ThemeStudio(p: Props) {
           <h3>Your saved themes</h3>
           {p.custom.map((t) => (
             <div className="saved-theme" key={t.id}>
-              <button onClick={() => select(t, false)}>
+              <button onClick={() => select(t)}>
                 <span style={{ background: t.accent }} />
                 {t.name}
                 {p.active.id === t.id && <Check size={14} />}

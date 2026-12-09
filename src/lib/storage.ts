@@ -74,6 +74,7 @@ export function loadState(): AppState {
           )
           .map((c: Conversation) => ({
             ...c,
+            project: typeof c.project === "string" ? c.project.trim().slice(0, 60) || undefined : undefined,
             messages: c.messages.filter(
               (m) =>
                 m &&

@@ -5,7 +5,6 @@ import {
   MessageSquare,
   Palette,
   SlidersHorizontal,
-  Sparkles,
   X,
   Trash2,
   ChevronDown,
@@ -14,7 +13,8 @@ import {
   Download,
   BadgeCheck,
   UserRound,
-  Wallet,
+  Cloud,
+  FolderOpen,
 } from "lucide-react";
 import type { Conversation, Panel } from "../types";
 import { OrbitMark } from "./Brand";
@@ -23,25 +23,27 @@ interface Props {
   conversations: Conversation[];
   activeId: string;
   onSelect: (id: string) => void;
-  onNew: () => void;
+  onNew: (project?: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onPanel: (p: Panel) => void;
-  onUpgrade: () => void;
-  pro: boolean;
   open: boolean;
   onClose: () => void;
   onExport: () => void;
   accountEmail?: string;
+  browserOnly: boolean;
 }
 export function Sidebar(p: Props) {
   const [search, setSearch] = useState("");
+  const [project, setProject] = useState("");
+  const projects = Array.from(new Set(p.conversations.flatMap(chat => chat.project ? [chat.project] : []))).sort();
+  const selectedProject = projects.includes(project) ? project : "";
   const [renaming, setRenaming] = useState("");
   const [title, setTitle] = useState("");
   const history = p.conversations
     .filter(
       (c) =>
-        c.messages.length &&
+        c.messages.length && (!selectedProject || c.project === selectedProject) &&
         (c.title.toLowerCase().includes(search.toLowerCase()) ||
           c.messages.some((m) =>
             m.content.toLowerCase().includes(search.toLowerCase()),
@@ -77,12 +79,15 @@ export function Sidebar(p: Props) {
         <button
           className="new-chat"
           onClick={() => {
-            p.onNew();
+            p.onNew(selectedProject || undefined);
             p.onClose();
           }}
         >
           <Plus size={18} /> New conversation <kbd>⌘ K</kbd>
         </button>
+        {!!projects.length && <label className="orbit-project-filter"><FolderOpen size={15} aria-hidden="true" /><select aria-label="Filter by project" value={selectedProject} onChange={event => setProject(event.target.value)}>
+          <option value="">All projects</option>{projects.map(name => <option key={name}>{name}</option>)}
+        </select></label>}
         <label className="search-field">
           <Search size={16} />
           <input
@@ -214,33 +219,16 @@ export function Sidebar(p: Props) {
           <button className="nav-item" onClick={p.onExport}>
             <Download size={18} /> Export to Excel
           </button>
-          <button className="nav-item" onClick={() => { p.onPanel("plans"); p.onClose(); }}><Wallet size={18} /> Plans and credits</button>
+          <button className="nav-item" onClick={() => { p.onPanel("files"); p.onClose(); }}><Cloud size={18} /> {p.accountEmail ? "Cloud files" : "Saved files"}</button>
         </div>
-        <div className="upgrade-card">
-          <div>
-            <Sparkles size={18} />
-            <strong>
-              {p.pro ? "You’re in your Pro era" : "A little more possibility"}
-            </strong>
-          </div>
-          <p>
-            {p.pro
-              ? "Unlimited curiosity. All yours."
-              : "More power. Fewer limits. Your Orbit."}
-          </p>
-          <button onClick={p.onUpgrade}>
-            {p.pro ? "Manage plan" : "Explore Orbit Pro"}
-            <span>{p.pro ? "PRO" : "$9.99/mo"}</span>
-          </button>
-        </div>
-        <button className="profile profile-button" onClick={() => { p.onPanel("account"); p.onClose(); }}>
+        {!p.browserOnly && <button className="profile profile-button" onClick={() => { p.onPanel("account"); p.onClose(); }}>
           <div className="avatar">{p.accountEmail?.[0].toUpperCase() ?? <UserRound size={15} />}</div>
           <div>
             <strong>{p.accountEmail ?? "Sign in to Orbit"}</strong>
             <span>{p.accountEmail ? "Orbit account" : "Local workspace"}</span>
           </div>
           {p.accountEmail ? <BadgeCheck className="profile-verified" size={17} aria-label="Verified email" /> : <span className="profile-local"><span /> Local</span>}
-        </button>
+        </button>}
       </aside>
     </>
   );

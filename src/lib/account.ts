@@ -36,12 +36,12 @@ export function accountState(account: AccountView): AppState {
 
 type StreamEvent = { type: "status" | "text"; value: string; replace?: boolean } | { type: "error"; message: string } | ({ type: "done"; result: AssistantResult } & Balance);
 
-export async function runAccountChat(request: AssistantRequest, provider: Provider | "demo"): Promise<{ result: AssistantResult } & Balance> {
+export async function runAccountChat(request: AssistantRequest, provider: Provider | "demo", assetIds: string[] = [], providerKey?: string): Promise<{ result: AssistantResult } & Balance> {
   const { messages, settings, signal, onStatus, onText } = request;
   const { model, thinking, maxTokens, system, grounding } = settings;
   const response = await fetch("/api/respond", {
-    method: "POST", credentials: "same-origin", signal, headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider, messages: messages.slice(-40).map(({ role, content, error }) => ({ role, content: content.slice(0, 12000), error })), settings: { model, thinking, maxTokens, system, grounding } }),
+    method: "POST", credentials: "same-origin", signal, headers: { "Content-Type": "application/json", ...(providerKey ? { "X-Orbit-Provider-Key": providerKey } : {}) },
+    body: JSON.stringify({ provider, mode: request.mode, assetIds, messages: messages.slice(-40).map(({ role, content, error }) => ({ role, content: content.slice(0, 12000), error })), settings: { model, thinking, maxTokens, system, grounding } }),
   });
   if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("application/x-ndjson")) {
     const failure = await response.json().catch(() => ({}));

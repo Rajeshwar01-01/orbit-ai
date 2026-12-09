@@ -51,14 +51,14 @@ function zip(files: [string, string][]): ArrayBuffer {
   return buffer;
 }
 
-export function orbitWorkbook(conversations: Conversation[], credits: Credits, account: Pick<AccountView, "email" | "ledger"> | null): ArrayBuffer {
+export function orbitWorkbook(conversations: Conversation[], _credits: Credits, account: Pick<AccountView, "email" | "ledger"> | null): ArrayBuffer {
   const iso = (date: number) => Number.isFinite(date) && Math.abs(date) <= 8.64e15 ? new Date(date).toISOString() : "";
   const history = conversations.flatMap(chat => chat.messages.flatMap(message => {
     const chunks = message.content.match(/[\s\S]{1,16000}/gu) ?? [""];
     return chunks.map((part, index) => [chat.title, iso(message.timestamp), message.role, part, message.debug?.model ?? "", message.sources?.map(source => source.url).join("\n") ?? "", message.error ? "Error" : message.note ?? "", index + 1]);
   }));
   const sheets: Sheet[] = [
-    { name: "Summary", widths: [25, 43], rows: [["Field", "Value"], ["Workspace", account?.email ?? "Local demo"], ["Plan", credits.pro ? "Test Pro" : "Free"], ["Daily credits remaining", credits.daily], ["Extra credits", credits.extra], ["Exported (UTC)", new Date().toISOString()]] },
+    { name: "Summary", widths: [25, 43], rows: [["Field", "Value"], ["Workspace", account?.email ?? "Local workspace"], ["Plan", "Free"], ["Exported (UTC)", new Date().toISOString()]] },
     { name: "Chat History", widths: [32, 28, 15, 64, 24, 43, 19, 8], rows: [["Conversation", "Time (UTC)", "Role", "Message", "Model", "Wikipedia sources", "Status", "Part"], ...history] },
     { name: "Credit Activity", widths: [28, 48, 14], rows: [["Time (UTC)", "Activity", "Credit change"], ...(account?.ledger ?? []).map(entry => [iso(entry.at), entry.label, entry.amount])] },
   ];

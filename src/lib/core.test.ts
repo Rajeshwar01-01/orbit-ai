@@ -9,8 +9,23 @@ import {
 } from "./storage";
 import { foreground, validateTheme } from "./themes";
 import { extractTopic, fetchWikipedia } from "./wikipedia";
+import { encodeVoiceWav } from "./voiceAudio";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("encodes microphone samples as a playable mono 16-bit PCM WAV", () => {
+  const buffer = encodeVoiceWav(Float32Array.of(-1.5, 0, 1.5), 16000);
+  const header = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe("RIFF");
+  expect(new TextDecoder().decode(bytes.subarray(8, 12))).toBe("WAVE");
+  expect(header.getUint32(4, true)).toBe(42);
+  expect(header.getUint32(24, true)).toBe(16000);
+  expect(header.getUint16(22, true)).toBe(1);
+  expect(header.getUint16(34, true)).toBe(16);
+  expect(header.getUint32(40, true)).toBe(6);
+  expect([44, 46, 48].map(offset => header.getInt16(offset, true))).toEqual([-32768, 0, 32767]);
+});
 
 describe("daily credits and top-ups", () => {
   const balance = { date: dayKey(), daily: 2, extra: 100, pro: false };
