@@ -14,11 +14,14 @@ import {
   FileText,
   Cloud,
   X,
+  Languages,
 } from "lucide-react";
 import type { AssetRef, ReplyMode, Settings } from "../types";
 import { useVoice } from "../hooks/useVoice";
 import { modelNames } from "../lib/models";
 import { fileAccept } from "../lib/files";
+import { speechLanguages } from "../lib/languages";
+import { LanguageSelect } from "./LanguageSelect";
 
 interface Props {
   value: string;
@@ -39,6 +42,9 @@ interface Props {
   onRemove: (id: string) => void;
   onLibrary: () => void;
   libraryName: string;
+  speechLanguage: string;
+  onSpeechLanguage: (value: string) => void;
+  onTranslator: () => void;
   empty: boolean;
   openAI?: boolean;
 }
@@ -46,11 +52,12 @@ export function Composer(p: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const hasInput = !!p.value.trim() || p.files.length > 0;
-  const voice = useVoice(
-    (text) => p.onChange(`${p.value}${p.value && !/\s$/.test(p.value) ? " " : ""}${text}`.slice(0, 12000)),
-    p.onError,
-    (file) => p.onAttach([file]),
-  );
+  const voice = useVoice({
+    language: p.speechLanguage,
+    onTranscript: text => p.onChange(`${p.value}${p.value && !/\s$/.test(p.value) ? " " : ""}${text}`.slice(0, 12000)),
+    onError: p.onError,
+    onRecording: file => p.onAttach([file]),
+  });
   useEffect(() => {
     if (input.current) {
       input.current.style.height = "auto";
@@ -87,6 +94,7 @@ export function Composer(p: Props) {
         <button onClick={() => p.onSend("Daily summary")} disabled={p.busy || p.uploading || voice.active || p.mode !== "chat" || !!p.files.length}>
           <Sun size={14} /> Daily summary
         </button>
+        <button type="button" onClick={p.onTranslator} disabled={voice.active}><Languages size={15} /> Translator</button>
       </div>
       <form
         className={`composer ${voice.active ? "listening" : ""}`}
@@ -105,8 +113,7 @@ export function Composer(p: Props) {
         </span>)}</div>}
         {!!p.files.length && <span className="orbit-attachment-note">Orbit sends attached files to the active AI provider with your message.</span>}
         {p.uploading && <span className="orbit-upload-status" role="status">Saving attachments…</span>}
-        {voice.phase === "requesting" && <span className="orbit-upload-status" role="status">Waiting for microphone access…</span>}
-        {voice.phase === "encoding" && <span className="orbit-upload-status" role="status">Saving WAV voice note…</span>}
+        {voice.status && <div className="orbit-voice-status"><span className="orbit-upload-status" role="status">{voice.status}</span><button className="text-link" type="button" onClick={voice.stop}>Cancel</button></div>}
         <label className="sr-only" htmlFor="message-input">
           Message Orbit
         </label>
@@ -116,8 +123,8 @@ export function Composer(p: Props) {
           value={p.value}
           onChange={(e) => p.onChange(e.target.value)}
           placeholder={
-            voice.phase === "listening"
-              ? "Listening… speak your message"
+            voice.phase === "dictate"
+              ? "Speak your message, then stop to transcribe it"
               : p.mode === "image" ? "Describe the image you want"
               : p.mode === "document" ? "Describe the document or CSV you want"
               : p.empty
@@ -142,6 +149,9 @@ export function Composer(p: Props) {
           <button type="button" onClick={p.onLibrary}><Cloud size={17} /> <span>{p.libraryName}</span></button>
           <button type="button" aria-pressed={p.mode === "image"} disabled={p.busy} onClick={() => { p.onMode(p.mode === "image" ? "chat" : "image"); input.current?.focus(); }}><ImagePlus size={17} /> <span>Generate image</span></button>
           <button type="button" aria-pressed={p.mode === "document"} disabled={p.busy} title="Create a Markdown, text, or CSV file" onClick={() => { p.onMode(p.mode === "document" ? "chat" : "document"); input.current?.focus(); }}><FileText size={16} /> <span>Create file</span></button>
+        </div>
+        <div className="orbit-speech-settings">
+          <LanguageSelect label="Speech language" codes={speechLanguages} value={p.speechLanguage} onChange={p.onSpeechLanguage} detect disabled={voice.active} />
         </div>
         <div className="composer-bottom">
           <div className="composer-options">
@@ -176,27 +186,27 @@ export function Composer(p: Props) {
             )}
           </div>
           <div className="send-options">
-            {voice.supported && <button
-              type="button"
-              className={`icon-button mic-button orbit-microphone ${voice.phase === "listening" ? "recording" : ""}`}
-              aria-label={voice.phase === "listening" ? "Stop listening" : "Dictate"}
-              title="Turn speech into draft text"
-              onClick={voice.toggle}
-              disabled={p.busy || (voice.active && voice.phase !== "listening")}
-            >
-              {voice.phase === "listening" ? <AudioLines size={20} /> : <Mic size={19} />}
-              <span>{voice.phase === "listening" ? "Listening" : "Dictate"}</span>
-            </button>}
             <button
               type="button"
-              className={`icon-button mic-button orbit-microphone ${voice.phase === "recording" ? "recording" : ""}`}
-              aria-label={voice.phase === "recording" ? "Stop recording" : "Record audio"}
-              title="Attach a WAV voice note of up to two and a half minutes"
-              onClick={() => void voice.record()}
-              disabled={p.busy || p.uploading || (voice.active && voice.phase !== "recording")}
+              className={`icon-button mic-button orbit-microphone ${voice.phase === "dictate" ? "recording" : ""}`}
+              aria-label={voice.phase === "dictate" ? "Stop and transcribe" : "Dictate"}
+              title="Transcribe speech on this device. First use downloads the speech model."
+              onClick={() => void voice.record("dictate")}
+              disabled={p.busy || (voice.active && voice.phase !== "dictate")}
             >
-              {voice.phase === "recording" ? <Square size={16} /> : <AudioLines size={19} />}
-              <span>{voice.phase === "recording" ? "Stop recording" : "Record audio"}</span>
+              {voice.phase === "dictate" ? <Square size={16} /> : <Mic size={19} />}
+              <span>{voice.phase === "dictate" ? "Transcribe" : "Dictate"}</span>
+            </button>
+            <button
+              type="button"
+              className={`icon-button mic-button orbit-microphone ${voice.phase === "note" ? "recording" : ""}`}
+              aria-label={voice.phase === "note" ? "Stop recording" : "Record audio"}
+              title="Attach a WAV voice note of up to two and a half minutes"
+              onClick={() => void voice.record("note")}
+              disabled={p.busy || p.uploading || (voice.active && voice.phase !== "note")}
+            >
+              {voice.phase === "note" ? <Square size={16} /> : <AudioLines size={19} />}
+              <span>{voice.phase === "note" ? "Stop recording" : "Record audio"}</span>
             </button>
             {p.busy ? (
               <button

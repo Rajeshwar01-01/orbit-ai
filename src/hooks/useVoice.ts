@@ -1,198 +1,153 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { voiceNote } from "../lib/voiceAudio";
+import { decodeVoiceFile, openMicrophone, voiceNote } from "../lib/voiceAudio";
+import { runLocalLanguageModel } from "../lib/languageModels";
 
-type RecognitionResult = { isFinal: boolean; 0: { transcript: string } };
 interface Recognition {
   lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult:
-    | ((e: {
-        resultIndex: number;
-        results: { length: number; [index: number]: RecognitionResult };
-      }) => void)
-    | null;
-  onerror: ((e: { error: string }) => void) | null;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
+  start(): void;
+  abort(): void;
 }
-type VoiceWindow = Window & {
-  SpeechRecognition?: new () => Recognition;
-  webkitSpeechRecognition?: new () => Recognition;
-};
+type VoiceWindow = Window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
+type CaptureMode = "dictate" | "note";
+type Session = { controller: AbortController; mode: CaptureMode; microphone?: Awaited<ReturnType<typeof openMicrophone>>; timer?: ReturnType<typeof setTimeout> };
 
-export function useVoice(
-  onTranscript: (text: string) => void,
-  onError: (text: string) => void,
-  onRecording: (file: File) => void,
-) {
-  const [phase, setPhase] = useState<"idle" | "listening" | "requesting" | "recording" | "encoding">("idle");
-  const ref = useRef<Recognition | null>(null);
-  const recording = useRef<MediaRecorder | null>(null);
-  const pending = useRef<AbortController | null>(null);
-  const deadline = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+function micError(error: unknown) {
+  if (error instanceof DOMException) {
+    if (error.name === "NotAllowedError" || error.name === "SecurityError") return "Allow microphone access in your browser settings, then try again.";
+    if (error.name === "NotFoundError" || error.name === "NotReadableError") return "The microphone is missing or busy. Check your input device and close other recording apps.";
+  }
+  return error instanceof Error ? error.message : "Orbit could not use the microphone.";
+}
+
+export function useVoice(options: { language: string; onTranscript: (text: string) => void; onError: (text: string) => void; onRecording?: (file: File) => void }) {
+  const callbacks = useRef(options);
+  callbacks.current = options;
+  const [phase, setPhase] = useState<"idle" | "requesting" | "dictate" | "note" | "processing" | "browser">("idle");
+  const [status, setStatus] = useState("");
+  const current = useRef<Session | null>(null);
+  const native = useRef<Recognition | null>(null);
   const Constructor = (window as VoiceWindow).SpeechRecognition ?? (window as VoiceWindow).webkitSpeechRecognition;
-  const canRecord = typeof navigator.mediaDevices?.getUserMedia === "function" &&
-    typeof window.MediaRecorder === "function" && typeof window.OfflineAudioContext === "function";
-  const callbacks = useRef({ onTranscript, onError, onRecording });
-  callbacks.current = { onTranscript, onError, onRecording };
-  const discardRecording = useCallback(() => {
-    clearTimeout(deadline.current);
-    pending.current?.abort();
-    pending.current = null;
-    const active = recording.current;
-    recording.current = null;
-    if (!active) return;
-    active.onstop = active.onerror = active.ondataavailable = null;
-    if (active.state !== "inactive") active.stop();
-    for (const track of active.stream.getTracks()) track.stop();
-  }, []);
-  useEffect(
-    () => () => {
-      const recognition = ref.current;
-      ref.current = null;
-      if (recognition) {
-        recognition.onresult = recognition.onerror = recognition.onend = null;
-        recognition.abort();
-      }
-      discardRecording();
-    },
-    [discardRecording],
-  );
-  const stop = useCallback(() => {
-    const recognition = ref.current;
-    ref.current = null;
+  const reset = () => { setPhase("idle"); setStatus(""); };
+  const cancel = useCallback(() => {
+    const session = current.current;
+    current.current = null;
+    if (session) {
+      clearTimeout(session.timer);
+      session.controller.abort();
+      session.microphone?.close();
+    }
+    const recognition = native.current;
+    native.current = null;
     if (recognition) {
-      recognition.onresult = recognition.onerror = recognition.onend = null;
+      recognition.onend = recognition.onerror = recognition.onresult = null;
       recognition.abort();
     }
-    discardRecording();
-    setPhase("idle");
-  }, [discardRecording]);
+  }, []);
+  useEffect(() => cancel, [cancel]);
+  const stop = useCallback(() => { cancel(); reset(); }, [cancel]);
 
-  async function record() {
-    if (recording.current && phase === "recording") {
-      recording.current.stop();
-      setPhase("encoding");
-      return;
-    }
-    if (ref.current || pending.current) return;
-    if (!canRecord) {
-      callbacks.current.onError(window.isSecureContext
-        ? "Audio recording is unavailable in this browser. Try Chrome, Edge, Firefox, or Safari."
-        : "Open Orbit using HTTPS or localhost to use the microphone.");
-      return;
-    }
-    const session = new AbortController();
-    pending.current = session;
-    setPhase("requesting");
-    let stream: MediaStream | undefined;
+  async function transcribe(session: Session, samples: Float32Array<ArrayBuffer>) {
+    const signal = session.controller.signal;
+    if (!samples.some(value => Math.abs(value) >= 0.008)) throw new Error("No speech was detected. Check your microphone level and try again.");
+    const result = await runLocalLanguageModel({ kind: "speech", samples, language: callbacks.current.language }, signal, setStatus);
+    signal.throwIfAborted();
+    if (!result.trim()) throw new Error("No speech was detected. Try saying a short sentence clearly.");
+    callbacks.current.onTranscript(result);
+  }
+
+  async function finish(session: Session) {
+    const microphone = session.microphone;
+    if (current.current !== session || !microphone) return;
+    session.microphone = undefined;
+    clearTimeout(session.timer);
+    setPhase("processing");
+    setStatus(session.mode === "dictate" ? "Preparing your recording…" : "Saving your WAV voice note…");
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
-      if (session.signal.aborted) {
-        stream.getTracks().forEach(track => track.stop());
-        return;
-      }
-      const recorder = new MediaRecorder(stream);
-      const parts: Blob[] = [];
-      let bytes = 0;
-      recorder.ondataavailable = event => {
-        if (!event.data.size) return;
-        parts.push(event.data);
-        bytes += event.data.size;
-        if (bytes >= 5 * 1024 * 1024 && recorder.state !== "inactive") {
-          recorder.stop();
-          setPhase("encoding");
-        }
-      };
-      recorder.onerror = () => {
-        discardRecording();
-        setPhase("idle");
-        callbacks.current.onError("The microphone stopped recording. Check the input device and try again.");
-      };
-      recorder.onstop = async () => {
-        clearTimeout(deadline.current);
-        if (!session.signal.aborted) setPhase("encoding");
-        recorder.stream.getTracks().forEach(track => track.stop());
-        try {
-          const file = await voiceNote(parts);
-          if (!session.signal.aborted) callbacks.current.onRecording(file);
-        } catch {
-          if (!session.signal.aborted) callbacks.current.onError("Orbit could not encode this recording. Try a shorter recording or import a WAV file.");
-        } finally {
-          if (pending.current === session) {
-            discardRecording();
-            setPhase("idle");
-          }
-        }
-      };
-      recording.current = recorder;
-      recorder.start(1000);
-      deadline.current = setTimeout(() => {
-        if (recorder.state === "recording") recorder.stop();
-      }, 150000);
-      setPhase("recording");
+      const samples = await microphone.samples();
+      if (session.mode === "note") callbacks.current.onRecording?.(voiceNote(samples));
+      else await transcribe(session, samples);
     } catch (error) {
-      stream?.getTracks().forEach(track => track.stop());
-      if (!session.signal.aborted) {
-        discardRecording();
-        setPhase("idle");
-        callbacks.current.onError(error instanceof DOMException && error.name === "NotAllowedError"
-          ? "Allow microphone access in your browser settings and try again."
-          : "Orbit could not record from this microphone. Check that the device is connected and available.");
-      }
+      if (!session.controller.signal.aborted) callbacks.current.onError(micError(error));
+    } finally {
+      microphone.close();
+      if (current.current === session) { current.current = null; reset(); }
     }
   }
 
-  const toggle = useCallback(() => {
-    if (ref.current) {
-      try { ref.current.stop(); }
-      catch { stop(); }
+  async function record(mode: CaptureMode) {
+    if (native.current) return;
+    if (current.current) {
+      if (current.current.mode === mode) await finish(current.current);
       return;
     }
-    if (pending.current) return;
-    if (!Constructor) {
-      callbacks.current.onError(
-        "Dictation is unavailable here. Choose Record audio to attach a voice note.",
-      );
-      return;
-    }
+    const session = { controller: new AbortController(), mode } as Session;
+    current.current = session;
+    setPhase("requesting");
+    setStatus("Waiting for microphone access…");
     try {
-      const recognition = new Constructor();
-      ref.current = recognition;
-      recognition.lang = navigator.language || "en-US";
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.onresult = (event) => {
-        if (ref.current !== recognition) return;
-        const segments: string[] = [];
-        for (let i = event.resultIndex; i < event.results.length; i++)
-          if (event.results[i].isFinal) segments.push(event.results[i][0].transcript.trim());
-        const text = segments.filter(Boolean).join(" ");
-        if (text) callbacks.current.onTranscript(text);
-      };
-      recognition.onend = () => {
-        if (ref.current !== recognition) return;
-        ref.current = null;
-        setPhase("idle");
-      };
-      recognition.onerror = ({ error }) => {
-        if (ref.current !== recognition) return;
-        recognition.onend?.();
-        if (error === "aborted") return;
-        callbacks.current.onError(error === "not-allowed" ? "Allow microphone access in your browser settings and try again."
-          : error === "audio-capture" ? "No microphone is available. Check the input device."
-          : error === "no-speech" ? "No speech detected. Try dictating again."
-          : "The browser’s dictation service is unavailable. Choose Record audio to attach a voice note.");
-      };
-      recognition.start();
-      setPhase("listening");
-    } catch {
-      ref.current = null;
-      callbacks.current.onError("Could not start dictation. Try Record audio or check your microphone settings.");
+      session.microphone = await openMicrophone(session.controller.signal);
+      session.controller.signal.throwIfAborted();
+      setPhase(mode);
+      setStatus(mode === "dictate" ? "Recording speech. Select Stop and transcribe when finished." : "Recording a voice note…");
+      session.timer = setTimeout(() => void finish(session), mode === "dictate" ? 60000 : 150000);
+    } catch (error) {
+      if (current.current === session) { current.current = null; reset(); callbacks.current.onError(micError(error)); }
     }
-  }, [Constructor, stop]);
-  return { supported: !!Constructor, phase, active: phase !== "idle", toggle, stop, record };
+  }
+
+  async function importAudio(file: File) {
+    if (current.current || native.current) return;
+    if (file.size > 24 * 1024 * 1024) { callbacks.current.onError("Choose an audio clip under 24 MB."); return; }
+    const session: Session = { controller: new AbortController(), mode: "dictate" };
+    current.current = session;
+    setPhase("processing");
+    setStatus("Opening your audio clip…");
+    try {
+      const samples = await decodeVoiceFile(file);
+      session.controller.signal.throwIfAborted();
+      await transcribe(session, samples);
+    } catch (error) {
+      if (!session.controller.signal.aborted) callbacks.current.onError(error instanceof DOMException ? "This browser could not read the audio file. Try a PCM WAV clip." : micError(error));
+    } finally {
+      if (current.current === session) { current.current = null; reset(); }
+    }
+  }
+
+  function browserDictation() {
+    if (native.current) { stop(); return; }
+    if (!Constructor || current.current) return;
+    const recognition = new Constructor();
+    native.current = recognition;
+    const language = callbacks.current.language;
+    recognition.lang = language === "auto" ? navigator.language : language === "jw" ? "jv" : language;
+    const ended = () => {
+      if (native.current !== recognition) return;
+      native.current = null;
+      reset();
+    };
+    recognition.onresult = ({ results }) => {
+      if (native.current !== recognition) return;
+      const text = Array.from(results, result => result[0]?.transcript).filter(Boolean).join(" ").trim();
+      if (text) callbacks.current.onTranscript(text);
+    };
+    recognition.onend = ended;
+    recognition.onerror = ({ error }) => {
+      if (native.current !== recognition) return;
+      ended();
+      if (error === "aborted") return;
+      callbacks.current.onError(error === "not-allowed" ? "Allow microphone access in your browser settings, then try again."
+        : error === "no-speech" ? "No speech was detected. Try speaking closer to the microphone."
+        : "Browser dictation is unavailable for this language or device. Try on-device dictation or import an audio clip.");
+    };
+    try {
+      recognition.start();
+      setPhase("browser");
+      setStatus("Listening with browser dictation…");
+    } catch { ended(); callbacks.current.onError("Browser dictation could not start. Try on-device dictation."); }
+  }
+
+  return { phase, status, active: phase !== "idle", stop, record, importAudio, browserDictation, browserSupported: !!Constructor };
 }

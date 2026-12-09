@@ -10,8 +10,29 @@ import {
 import { foreground, validateTheme } from "./themes";
 import { extractTopic, fetchWikipedia } from "./wikipedia";
 import { encodeVoiceWav } from "./voiceAudio";
+import { browserTranslationLanguages, localTranslationLanguages, speechLanguages, translationLanguages } from "./languages";
+import { translateText } from "./languageModels";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("lists every supported translation language and all multilingual speech tokens", () => {
+  expect(speechLanguages).toHaveLength(99);
+  expect(localTranslationLanguages).toHaveLength(100);
+  expect(translationLanguages).toHaveLength(new Set([...browserTranslationLanguages, ...localTranslationLanguages]).size);
+  expect(translationLanguages).toEqual(expect.arrayContaining(["hi", "mr", "bn", "ta", "te", "ur", "zh-Hant"]));
+});
+
+it("uses the selected language pair and releases the browser translator", async () => {
+  const signal = new AbortController().signal;
+  const translate = vi.fn().mockResolvedValue("नमस्ते");
+  const destroy = vi.fn();
+  const create = vi.fn().mockResolvedValue({ translate, destroy });
+  vi.stubGlobal("window", { Translator: { availability: vi.fn().mockResolvedValue("available"), create } });
+  await expect(translateText("Hello", "en", "hi", "browser", "", signal, vi.fn())).resolves.toBe("नमस्ते");
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ sourceLanguage: "en", targetLanguage: "hi", signal }));
+  expect(translate).toHaveBeenCalledWith("Hello", { signal });
+  expect(destroy).toHaveBeenCalledOnce();
+});
 
 it("encodes microphone samples as a playable mono 16-bit PCM WAV", () => {
   const buffer = encodeVoiceWav(Float32Array.of(-1.5, 0, 1.5), 16000);

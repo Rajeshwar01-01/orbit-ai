@@ -3191,6 +3191,20 @@ input[type="color"]::-webkit-color-swatch {
 .orbit-project-filter { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; margin: 8px 0 2px; }
 .orbit-project-filter select { min-width: 0; width: 100%; padding: 3px 5px; background: var(--surface); color: var(--surface-text); border: 0; }
 .conversation-heading > .icon-button:first-of-type { margin-left: auto; }
+.quick-actions { flex-wrap: wrap; }
+.orbit-translator, .orbit-language-choice { display: grid; gap: 7px; min-width: 0; }
+.orbit-translator { gap: 12px; }
+.orbit-language-choice > span { font-size: .78rem; font-weight: 600; color: var(--surface-text); }
+.orbit-language-choice .field { min-width: 0; }
+.orbit-language-choice textarea { min-height: 92px; resize: vertical; }
+.orbit-translation-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 8px; }
+.orbit-swap { align-self: end; margin-bottom: 3px; }
+.orbit-translation-actions, .orbit-voice-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.orbit-translation-error { color: var(--surface-text); border-inline-start: 2px solid #e88e8e; padding-inline-start: 9px; font-size: .83rem; }
+.orbit-speech-settings { margin: 3px 0 7px; }
+.orbit-speech-settings .orbit-language-choice { display: flex; align-items: center; gap: 7px; }
+.orbit-speech-settings select { width: auto; max-width: min(210px, 58%); padding: 4px 7px; font-size: .76rem; }
+.orbit-voice-status .orbit-upload-status { margin: 0; }
 @media (max-width: 550px) {
   .orbit-create-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 4px; }
   .orbit-create-tools button { padding-left: 5px; min-height: 40px; }

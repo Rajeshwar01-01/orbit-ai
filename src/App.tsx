@@ -40,12 +40,16 @@ import { ThemeStudio } from "./components/ThemeStudio";
 import { DeveloperPanel, Toggle } from "./components/DeveloperPanel";
 import { AccountPanel, ProviderControls } from "./components/AccountPanels";
 import { FileLibrary } from "./components/Files";
+import { TranslatorPanel } from "./components/TranslatorPanel";
+import { loadLanguages, saveLanguages, type LanguagePreferences } from "./lib/languages";
 
 const browserOnly = import.meta.env.MODE === "pages";
 
 export default function App() {
   const [state, setState] = useState<AppState>(loadState);
   const [input, setInput] = useState("");
+  const [languages, setLanguages] = useState(loadLanguages);
+  const updateLanguages = (values: Partial<LanguagePreferences>) => setLanguages(current => ({ ...current, ...values }));
   const [replyMode, setReplyMode] = useState<ReplyMode>("chat");
   const [panel, setPanel] = useState<Panel>(null);
   const [preview, setPreview] = useState<Theme | null>(null);
@@ -76,6 +80,7 @@ export default function App() {
   const connectedName = provider === "demo" ? "Gemini" : providerName[provider];
   const attachments = useAttachments(`${account?.email ?? "guest"}:${active.id}`, !!account, notice);
 
+  useEffect(() => saveLanguages(languages), [languages]);
   useEffect(() => {
     if (account || loadingAccount) return;
     const save = () => {
@@ -490,15 +495,18 @@ export default function App() {
             onRemove={attachments.remove}
             onLibrary={() => openPanel("files")}
             libraryName={libraryName}
+            speechLanguage={languages.speech}
+            onSpeechLanguage={speech => updateLanguages({ speech })}
+            onTranslator={() => openPanel("translator")}
             empty={!active.messages.length}
           />
         </div>
       </main>
       {panel && (
         <Dialog
-          title={{ themes: "Theme studio", developer: "Developer options", account: "Orbit account", files: libraryName }[panel]}
+          title={{ themes: "Theme studio", developer: "Developer options", account: "Orbit account", files: libraryName, translator: "Translator" }[panel]}
           subtitle={
-            panel === "themes" ? "Personalize your workspace." : panel === "developer" ? "Set up providers and tune their responses." : panel === "account" ? "Keep your free workspace across devices." : "Reuse files across saved conversations."
+            panel === "themes" ? "Personalize your workspace." : panel === "developer" ? "Set up providers and tune their responses." : panel === "account" ? "Keep your free workspace across devices." : panel === "files" ? "Reuse files across saved conversations." : undefined
           }
           onClose={closePanel}
           drawer
@@ -523,6 +531,10 @@ export default function App() {
               }}
               onError={notice}
             />
+          ) : panel === "translator" ? (
+            <TranslatorPanel initial={input} preferences={languages} onPreferences={updateLanguages}
+              providerKey={state.settings.apiKey || (provider === "gemini" ? providerKey ?? "" : "")}
+              onUse={text => { setInput(text.slice(0, 12000)); closePanel(); }} />
           ) : panel === "files" ? (
             <FileLibrary signedIn={!!account} disabled={!!busyId || attachments.uploading} onAttach={file => {
               const attached = attachments.attachExisting(file);

@@ -83,7 +83,7 @@ export interface AppState {
   customThemes: Theme[];
   themeId: string;
 }
-export type Panel = "themes" | "developer" | "account" | "files" | null;
+export type Panel = "themes" | "developer" | "account" | "files" | "translator" | null;
 
 export type CreditAction = "pro" | "free" | "topup";
 export type CreditEntry = { at: number; label: string; amount: number };
